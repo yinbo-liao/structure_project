@@ -147,6 +147,141 @@ def test_ndt_request_cannot_link_final_from_another_project(
     assert "same project" in response.json()["detail"].lower()
 
 
+LIST_ENDPOINTS = [
+    "/api/v1/structure/master-joint-list",
+    "/api/v1/structure/material-register",
+    "/api/v1/structure/fitup-inspection",
+    "/api/v1/structure/final-inspection",
+    "/api/v1/structure/ndt-requests",
+    "/api/v1/structure/ndt-tests",
+    "/api/v1/structure/ndt-status-records",
+    "/api/v1/structure/ndt-requirements",
+    "/api/v1/wps-register",
+    "/api/v1/welder-register",
+]
+
+
+@pytest.mark.parametrize("path", LIST_ENDPOINTS)
+def test_list_endpoints_scope_to_assigned_projects(client, scoped_inspector, path):
+    """Every list endpoint returns 200 for an assigned project and 403 otherwise."""
+    _, headers, project_a, project_b = scoped_inspector
+    allowed = client.get(path, headers=headers, params={"project_id": project_a["id"]})
+    assert allowed.status_code == 200, allowed.text
+    denied = client.get(path, headers=headers, params={"project_id": project_b["id"]})
+    assert denied.status_code == 403, f"{path} leaked an unassigned project"
+
+
+def _seed_project_b(client, admin_headers, project_b):
+    joint = client.post(
+        "/api/v1/structure/master-joint-list",
+        headers=admin_headers,
+        json={
+            "project_id": project_b["id"],
+            "block_no": "B-B",
+            "draw_no": "DWG-B",
+            "structure_category": "S",
+            "page_no": "1",
+            "drawing_rev": "A",
+            "joint_no": "J-B-1",
+        },
+    )
+    assert joint.status_code == 200, joint.text
+    final = client.post(
+        "/api/v1/structure/final-inspection",
+        headers=admin_headers,
+        json={
+            "project_id": project_b["id"],
+            "joint_no": "J-B-1",
+            "final_result": "Accepted",
+            "final_report_no": "FR-B-1",
+        },
+    )
+    assert final.status_code == 200, final.text
+    ndt_request = client.post(
+        "/api/v1/structure/ndt-requests",
+        headers=admin_headers,
+        json={"project_id": project_b["id"], "final_id": final.json()["id"]},
+    )
+    assert ndt_request.status_code == 200, ndt_request.text
+    ndt_test = client.post(
+        "/api/v1/structure/ndt-tests",
+        headers=admin_headers,
+        json={"project_id": project_b["id"], "final_id": final.json()["id"], "method": "UT"},
+    )
+    assert ndt_test.status_code == 200, ndt_test.text
+    return {
+        "joint": joint.json()["id"],
+        "final": final.json()["id"],
+        "ndt_request": ndt_request.json()["id"],
+        "ndt_test": ndt_test.json()["id"],
+    }
+
+
+MUTATING_ENDPOINTS = [
+    ("/api/v1/structure/master-joint-list/{joint}", {"joint_no": "J-B-2"}),
+    ("/api/v1/structure/final-inspection/{final}", {"final_result": "Rejected"}),
+    ("/api/v1/structure/ndt-requests/{ndt_request}", {"status": "Rejected"}),
+    ("/api/v1/structure/ndt-tests/{ndt_test}", {"result": "Rejected"}),
+]
+
+
+@pytest.mark.parametrize("path_template,payload", MUTATING_ENDPOINTS)
+def test_unassigned_inspector_cannot_update_or_delete_records(
+    client, admin_headers, scoped_inspector, path_template, payload
+):
+    _, headers, _, project_b = scoped_inspector
+    ids = _seed_project_b(client, admin_headers, project_b)
+    resource = path_template.split("/")[-1].strip("{}")
+    path = path_template.format(**{resource: ids[resource]})
+
+    updated = client.put(path, headers=headers, json=payload)
+    assert updated.status_code == 403, f"{path} allowed a cross-project update"
+
+    deleted = client.delete(path, headers=headers)
+    assert deleted.status_code == 403, f"{path} allowed a cross-project delete"
+
+
+def test_unassigned_inspector_cannot_use_ai_endpoints(client, scoped_inspector):
+    _, headers, _, project_b = scoped_inspector
+    project_id = project_b["id"]
+
+    assert (
+        client.post(
+            "/api/v1/ai/chat",
+            headers=headers,
+            json={"project_id": project_id, "message": "summarise this project"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(f"/api/v1/ai/project-summary/{project_id}", headers=headers).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/ai/assistant/chat",
+            headers=headers,
+            json={"project_id": project_id, "message": "how many joints?"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            f"/api/v1/ai/data-quality/{project_id}", headers=headers
+        ).status_code
+        == 403
+    )
+
+
+def test_admin_can_read_any_project(client, admin_headers, two_projects):
+    _, project_b = two_projects
+    for path in LIST_ENDPOINTS:
+        response = client.get(
+            path, headers=admin_headers, params={"project_id": project_b["id"]}
+        )
+        assert response.status_code == 200, f"{path}: {response.text}"
+
+
 def test_duplicate_bulk_update_route_is_removed():
     from app.main import app
 

@@ -1,16 +1,31 @@
-from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi import FastAPI, Depends, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 import os
 import logging
+import secrets
 from datetime import datetime
 from sqlalchemy import text, inspect
 from sqlalchemy.exc import SQLAlchemyError
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    GC_COLLECTOR,
+    Gauge,
+    PROCESS_COLLECTOR,
+    PLATFORM_COLLECTOR,
+    generate_latest,
+)
 
 from app.database import engine, SessionLocal, check_database_health, get_database_stats
 from app.models import Base, User
-from app.auth import get_password_hash, require_admin
+from app.auth import (
+    get_optional_current_user,
+    get_password_hash,
+    require_admin,
+    user_role_value,
+)
 from app.routes import auth, users, projects, ai, ai_assistant, structure_inspections, templates, ndt_sync
 
 # Configure logging
@@ -102,6 +117,7 @@ COLUMN_MIGRATIONS = {
         ("updated_at", "DATETIME"),
         ("failed_login_attempts", "INTEGER DEFAULT 0"),
         ("locked_until", "DATETIME"),
+        ("token_version", "INTEGER DEFAULT 0"),
     ],
     "structure_master_joint_list": [
         ("created_at", "DATETIME"),
@@ -342,13 +358,30 @@ def _backfill_timestamps():
                     logger.warning(f"Could not backfill timestamps for {table}: {e}")
     except Exception as e:
         logger.error(f"Timestamp backfill failed: {e}")
+def _startup_bootstrap_enabled() -> bool:
+    """Whether startup may mutate the schema.
+
+    Local dev keeps the historical behaviour (create_all + SQLite ALTERs). In
+    production set RUN_STARTUP_BOOTSTRAP=false and run `alembic upgrade head`
+    before starting the app; then startup only seeds data.
+    """
+    value = os.getenv("RUN_STARTUP_BOOTSTRAP")
+    if value is None:
+        return True
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 # Initialize database on startup
 @app.on_event("startup")
 async def startup_event():
     """Initialize application on startup"""
     logger.info("Starting Multi-Project Data Management System...")
-    initialize_database()
-    create_performance_indexes()
+    if _startup_bootstrap_enabled():
+        initialize_database()
+        create_performance_indexes()
+    else:
+        logger.info("Schema bootstrap disabled (RUN_STARTUP_BOOTSTRAP=false); using Alembic migrations")
+        _ensure_default_users()
     logger.info("Application startup completed successfully")
 
 # CORS middleware - restrict origins in production
@@ -462,33 +495,99 @@ async def health_check():
     
     return health_status
 
-@app.get("/metrics")
-async def metrics():
-    """Application metrics endpoint (for Prometheus monitoring)"""
+def build_prometheus_metrics() -> bytes:
+    """Render the application metrics in Prometheus text exposition format.
+
+    A fresh registry per scrape keeps the endpoint independent of any global
+    collector state (and of the legacy JSON payload it replaces).
+    """
+    registry = CollectorRegistry()
+    for collector in (PROCESS_COLLECTOR, PLATFORM_COLLECTOR, GC_COLLECTOR):
+        try:
+            registry.register(collector)
+        except ValueError:
+            pass
+
+    database_up = Gauge(
+        "mpdms_database_up",
+        "1 when the database responds to a health probe, else 0",
+        registry=registry,
+    )
+    users_total = Gauge(
+        "mpdms_users_total",
+        "Number of user accounts",
+        registry=registry,
+    )
+    pool_gauges = {
+        name: Gauge(
+            f"mpdms_database_pool_{name}",
+            f"SQLAlchemy connection pool {name.replace('_', ' ')}",
+            registry=registry,
+        )
+        for name in ("checked_out", "checked_in", "overflow", "size")
+    }
+
+    healthy = check_database_health()
+    database_up.set(1 if healthy else 0)
+
+    counts: dict[str, int | None] = {"users": None}
+    if healthy:
+        with engine.connect() as conn:
+            for table in counts:
+                try:
+                    counts[table] = conn.execute(
+                        text(f"SELECT COUNT(*) FROM {table}")
+                    ).scalar()
+                except Exception:
+                    counts[table] = None
+    if counts["users"] is not None:
+        users_total.set(counts["users"])
+
+    stats = get_database_stats()
+    for name, gauge in pool_gauges.items():
+        if name in stats:
+            gauge.set(stats[name])
+
     try:
-        metrics_data = {
-            "timestamp": datetime.utcnow().isoformat(),
-            "database": {
-                "type": engine.dialect.name,
-                "pool_stats": get_database_stats()
-            }
-        }
-        
-        # Add table counts for monitoring
-        if check_database_health():
-            with engine.connect() as conn:
-                tables = ['users']  # Only users table for now
-                for table in tables:
-                    try:
-                        result = conn.execute(text(f"SELECT COUNT(*) FROM {table}"))
-                        count = result.scalar()
-                        metrics_data["database"][f"{table}_count"] = count
-                    except Exception:
-                        metrics_data["database"][f"{table}_count"] = "error"
-        
-        return JSONResponse(content=metrics_data)
+        return generate_latest(registry)
+    except Exception:  # platform collectors are best-effort
+        return generate_latest(CollectorRegistry())
+
+
+@app.get("/metrics", response_class=Response, include_in_schema=False)
+def metrics(
+    request: Request,
+    current_user: User = Depends(get_optional_current_user),
+):
+    """Prometheus metrics.
+
+    Access is either a dedicated scraper token (``METRICS_TOKEN``) or an
+    authenticated admin JWT — metrics are never anonymous. The token form keeps
+    Prometheus from needing a user account.
+    """
+    service_token = os.getenv("METRICS_TOKEN")
+    if service_token:
+        supplied = request.headers.get("authorization", "")
+        if not secrets.compare_digest(supplied, f"Bearer {service_token}"):
+            raise HTTPException(
+                status_code=401,
+                detail="A valid metrics token is required",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    elif current_user is None or user_role_value(current_user) != "admin":
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required to read metrics",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        payload = build_prometheus_metrics()
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Metrics collection failed: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Metrics collection failed: {str(e)}"
+        )
+    return Response(content=payload, media_type=CONTENT_TYPE_LATEST)
 
 @app.get("/database/info")
 async def database_info(current_user: User = Depends(require_admin)):

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Container,
   Paper,
@@ -21,6 +21,8 @@ import {
 import { Add, Refresh, Search, Clear, Download } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import EditableTable, { Column } from '../Common/EditableTable';
+import { EmptyState, ErrorState, ReadOnlyBanner } from '../Common/AsyncState';
+import { useAsyncData } from '../../hooks/useAsyncData';
 import ApiService from '../../services/api';
 import { MaterialRegister as MaterialRegisterType } from '../../types';
 
@@ -58,9 +60,6 @@ const csvCell = (value: any) => `"${String(value ?? '').replace(/"/g, '""')}"`;
 
 const MaterialRegister: React.FC = () => {
   const { selectedProject, canEdit, canDelete } = useAuth();
-  // Always structure project
-  const [materials, setMaterials] = useState<MaterialRegisterType[]>([]);
-  const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState('');
@@ -88,25 +87,20 @@ const MaterialRegister: React.FC = () => {
     inspection_status: 'pending'
   });
 
-  useEffect(() => {
-    if (selectedProject) {
-      fetchMaterials();
-    }
-  }, [selectedProject]);
-
-  const fetchMaterials = async () => {
-    if (!selectedProject) return;
-    
-    try {
-      setLoading(true);
-      const data = await ApiService.getMaterialRegister(selectedProject!.id);
-      setMaterials(data);
-    } catch (error) {
-      console.error('Error fetching materials:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const {
+    data: materialRows,
+    loading,
+    error: loadError,
+    reload: fetchMaterials,
+  } = useAsyncData<MaterialRegisterType[]>(
+    () =>
+      selectedProject
+        ? ApiService.getMaterialRegister(selectedProject.id)
+        : Promise.resolve([]),
+    [selectedProject?.id],
+    { enabled: Boolean(selectedProject), initialData: [] }
+  );
+  const materials = materialRows ?? [];
 
   // Download every material record for the project (the list endpoint caps at
   // 100 per call, so page through until a short page comes back).
@@ -299,13 +293,18 @@ const MaterialRegister: React.FC = () => {
   if (!selectedProject) {
     return (
       <Container>
-        <Typography>Please select a project first.</Typography>
+        <EmptyState
+          title="No project selected"
+          message="Choose a project from the header to view its material register."
+        />
       </Container>
     );
   }
 
   return (
     <Container maxWidth={false} sx={{ mt: 4, px: 2 }}>
+      {!canEdit() && <ReadOnlyBanner />}
+      {loadError && <ErrorState message={loadError} onRetry={fetchMaterials} />}
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
         <Typography variant="h4" component="h1">
           Structure Material Register

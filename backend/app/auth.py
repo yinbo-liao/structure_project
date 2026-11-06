@@ -3,7 +3,7 @@ from passlib.context import CryptContext
 from datetime import datetime, timedelta, timezone
 import os
 import logging
-from typing import Optional
+from typing import List, Optional
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -166,6 +166,24 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
+def create_user_token(user: User, expires_delta: Optional[timedelta] = None) -> str:
+    """Issue a token bound to the user's current ``token_version``.
+
+    Bumping ``user.token_version`` invalidates every token issued before the
+    bump, which is how logout and password changes revoke access.
+    """
+    return create_access_token(
+        {"sub": user.email, "ver": user.token_version or 0},
+        expires_delta=expires_delta,
+    )
+
+
+def revoke_user_tokens(db: Session, user: User) -> None:
+    """Invalidate every outstanding access token for ``user``."""
+    user.token_version = (user.token_version or 0) + 1
+    db.commit()
+
+
 def user_role_value(user: User) -> str:
     """Return the role as a plain string for enum/string tolerant comparisons."""
     return getattr(user.role, "value", user.role)
@@ -196,6 +214,18 @@ def ensure_project_access(
     """Raise 403 unless the user may read/write data for ``project_id``."""
     if not user_can_access_project(db, user, project_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+def get_user_project_ids(db: Session, user: User) -> List[int]:
+    """Project IDs assigned to the user.
+
+    Intended for scoping list queries for non-admins; callers keep the
+    ``role == "admin"`` branch because admins see every project.
+    """
+    rows = db.query(user_projects.c.project_id).filter(
+        user_projects.c.user_id == user.id
+    ).all()
+    return [row[0] for row in rows]
 
 
 async def get_current_user(
@@ -242,12 +272,36 @@ async def get_current_user(
             detail="Inactive user",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if payload.get("ver", 0) != (user.token_version or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked. Please log in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     if is_account_suspended(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=account_suspension_detail(user),
         )
     return user
+
+
+async def get_optional_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    """Return the authenticated user, or ``None`` for missing/invalid credentials.
+
+    Used by endpoints that accept either an operator token or a dedicated
+    service token (for example ``/metrics``), where a 401 must be raised by the
+    endpoint itself so the operator path can be skipped.
+    """
+    if credentials is None:
+        return None
+    try:
+        return await get_current_user(credentials=credentials, db=db)
+    except HTTPException:
+        return None
 
 
 def require_role(required_role: str):

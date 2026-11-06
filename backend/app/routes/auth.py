@@ -11,14 +11,16 @@ from app.auth import (
     account_suspension_detail,
     authenticate_user,
     clear_login_failures,
-    create_access_token,
+    create_user_token,
     get_current_user,
     is_account_suspended,
     mark_login_success,
     register_failed_login,
+    revoke_user_tokens,
 )
 from app.models import User as UserModel
-from app.schemas import Token, LoginRequest, User
+from app.rate_limit import client_key, enforce_rate_limit, limit_from_env
+from app.schemas import Token, LoginRequest, LoginResponse, User
 
 logger = logging.getLogger(__name__)
 
@@ -50,22 +52,26 @@ def _get_client_ip(request: Request) -> str:
 
 
 def _login_or_raise(db: Session, username: str, password: str):
-    """Authenticate, enforcing the three-strikes / one-day suspension policy."""
-    user = db.query(UserModel).filter(UserModel.email == username).first()
+    """Authenticate, enforcing the three-strikes / one-day suspension policy.
 
-    if user is not None:
-        if is_account_suspended(user):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=account_suspension_detail(user),
-            )
-        if user.locked_until is not None:
-            # A previous suspension has expired: start a fresh set of attempts.
-            clear_login_failures(db, user)
+    The password is verified before the suspension state is consulted: a
+    suspended account with the *correct* password is allowed in and its lock is
+    cleared. Otherwise an attacker could lock a known admin out for a day with
+    three wrong guesses (a denial-of-service against the account).
+    """
+    user = db.query(UserModel).filter(UserModel.email == username).first()
 
     authenticated = authenticate_user(db, username, password)
     if not authenticated:
         if user is not None:
+            if is_account_suspended(user):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=account_suspension_detail(user),
+                )
+            if user.locked_until is not None:
+                # A previous suspension has expired: start a fresh set of attempts.
+                clear_login_failures(db, user)
             if register_failed_login(db, user):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -104,35 +110,33 @@ def login_for_access_token(
     if not _check_rate_limit(client_ip):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many login attempts. Please try again later."
+            detail="Too many login attempts. Please try again later.",
+            headers={"Retry-After": str(_LOGIN_WINDOW)},
         )
     _record_login_attempt(client_ip)
 
     user = _login_or_raise(db, form_data.username, form_data.password)
 
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.email}, expires_delta=access_token_expires
-    )
+    access_token = create_user_token(user, expires_delta=access_token_expires)
     return {"access_token": access_token, "token_type": "bearer"}
 
 
-@router.post("/login", response_model=dict)
+@router.post("/login", response_model=LoginResponse)
 def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_db)):
     client_ip = _get_client_ip(request)
     if not _check_rate_limit(client_ip):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many login attempts. Please try again later."
+            detail="Too many login attempts. Please try again later.",
+            headers={"Retry-After": str(_LOGIN_WINDOW)},
         )
     _record_login_attempt(client_ip)
 
     user = _login_or_raise(db, login_data.username, login_data.password)
 
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.email}, expires_delta=access_token_expires
-    )
+    access_token = create_user_token(user, expires_delta=access_token_expires)
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -148,12 +152,42 @@ def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_
 
 
 @router.post("/logout")
-async def logout(current_user: User = Depends(get_current_user)):
+async def logout(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revoke every access token issued for the account."""
+    revoke_user_tokens(db, current_user)
     return {"message": "Successfully logged out"}
 
 
+@router.post("/refresh", response_model=Token)
+async def refresh_token(current_user: User = Depends(get_current_user)):
+    """Exchange a still-valid access token for a fresh 30-minute token.
+
+    The token version is re-read from the database, so a token revoked between
+    requests cannot be refreshed.
+    """
+    return {
+        "access_token": create_user_token(current_user),
+        "token_type": "bearer",
+    }
+
+
+def verify_token_rate_limit(request: Request) -> None:
+    enforce_rate_limit(
+        client_key("verify-token", request),
+        limit_from_env("AUTH_VERIFY_RATE_LIMIT", 60),
+        detail="Too many token verification requests. Please try again later.",
+    )
+
+
 @router.get("/verify-token")
-async def verify_token(current_user: User = Depends(get_current_user)):
+async def verify_token(
+    request: Request,
+    _: None = Depends(verify_token_rate_limit),
+    current_user: User = Depends(get_current_user),
+):
     return {
         "valid": True,
         "user": {

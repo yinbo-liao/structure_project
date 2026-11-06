@@ -78,11 +78,11 @@ const Login: React.FC = () => {
             </Typography>
           </Box>
           
-          <Typography variant="h5" align="center" gutterBottom>
+          <Typography variant="h5" component="h1" align="center" gutterBottom>
             Project Data Management System
           </Typography>
           
-          <Typography variant="subtitle1" align="center" color="textSecondary" sx={{ mb: 4 }}>
+          <Typography variant="subtitle1" component="p" align="center" color="textSecondary" sx={{ mb: 4 }}>
             Multi-Project Inspection Records
           </Typography>
 

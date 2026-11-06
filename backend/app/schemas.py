@@ -171,6 +171,18 @@ class LoginRequest(BaseSchema):
     username: str
     password: str
 
+class LoginUser(BaseSchema):
+    id: int
+    email: str
+    full_name: Optional[str] = None
+    role: UserRole
+    password_change_required: bool = False
+    # Empty at login; the client refreshes the full list afterwards.
+    assigned_projects: List[Any] = []
+
+class LoginResponse(Token):
+    user: LoginUser
+
 class PasswordChange(BaseSchema):
     current_password: str
     new_password: str

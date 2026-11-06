@@ -34,8 +34,16 @@ Required/important env: `SECRET_KEY` (required when `ENVIRONMENT=production`), `
 ```powershell
 # Tests (pytest suite lives in backend/tests; uses a temp SQLite DB)
 cd backend
-python -m pytest tests -q
+python -m pytest tests -q          # 150 tests, all passing as of 2026-11-06
+python -m pytest tests -q --cov=app --cov-report=term-missing --cov-fail-under=55  # CI gate
 python -m pytest tests/test_authorization.py::test_name -q
+
+# Migrations (Alembic owns the schema)
+alembic upgrade head
+alembic current
+alembic check                      # fails when models and migrations drift
+alembic revision --autogenerate -m "describe change"
+alembic downgrade -1
 ```
 
 ### Frontend (run from `frontend/`)
@@ -48,7 +56,15 @@ CI=true npm test -- --watchAll=false                 # all tests
 CI=true npm test -- --watchAll=false -t "dashboard"  # single test by name
 ```
 
-Tests are slow (~4 min) because CRA runs the full jest transform; run targeted tests while iterating.
+Tests are slow (~4 min) because CRA runs the full jest transform; run targeted tests while iterating. Tests are colocated as `src/components/**/*.test.tsx` (there is no `src/__tests__` dir). There is no lint script — `npm run build` runs the CRA ESLint pass.
+
+**Node version**: the repo uses `react-scripts` 5 / Jest 27, which needs Node 18–20 (CI pins 18). On Node 24 (this machine's default) `npm test` stalls. Without nvm/volta, run jest through an on-demand Node 18:
+
+```powershell
+CI=true npx -y node@18.20.4 node_modules/react-scripts/bin/react-scripts.js test --watchAll=false --runTestsByPath src/components/Auth/Login.test.tsx
+```
+
+The first run in a session pays a large transform cost (~3 min per file). `src/setupTests.ts` globally loads `@testing-library/jest-dom`; `jest-axe` is available for accessibility checks (`expect.extend(toHaveNoViolations)` per suite).
 
 ### Docker
 
@@ -68,18 +84,28 @@ backend/app/
   schemas.py       all Pydantic DTOs (single file)
   auth.py          hashing, JWT, get_current_user + role dependencies
   cache.py         optional Redis with in-memory fallback
-  routes/          auth, users, projects, structure_inspections, templates, ai, ndt_sync
-  services/        ndt_sync_service (master-joint ↔ NDT status sync), backend_strategy_service
+  routes/          auth, users, projects, structure_inspections, templates, ai (legacy), ai_assistant, ndt_sync
+  services/        ndt_sync_service (master-joint ↔ NDT status sync), backend_strategy_service,
+                   assistant_graph/assistant_service/llm_client (AI chat), rag_service (BM25),
+                   data_quality_service, ai_memory_service, ai_eval_service, project_summary_service
   utils/           NDT report-number validation, weld-length math
 ```
 
 **Models**: abstract bases `MasterJointList`, `MaterialRegister`, `FitUpInspection`, `FinalInspection`, `NDTRequest`, `NDTStatusRecord` are subclassed by the concrete `Structure*` models (`structure_*` tables). `ProjectRelationMixin` supplies `project_id`; `TimestampMixin` supplies `created_at`/`updated_at`. `User.assigned_projects` is a many-to-many through `user_projects` and is declared `lazy="dynamic"` (it returns a query, not a list).
 
-**Tenant isolation**: every project-scoped read must filter `project_id`, and every write must verify the caller is admin or assigned to that project. The existing pattern is `if current_user.role != 'admin' and project not in current_user.assigned_projects: raise 403`. New endpoints must repeat this check; several older write endpoints missed it (fixed in `structure_inspections.py` — keep the pattern when adding routes).
+**Tenant isolation**: every project-scoped read must filter `project_id`, and every write must verify the caller is admin or assigned to that project. Prefer `auth.ensure_project_access(db, user, project_id)` / `user_can_access_project` — a single `user_projects` query used across `structure_inspections.py`, `ndt_sync.py`, and `ai_assistant.py`. Legacy routes (`projects.py`, `ai.py`, and the `structure_inspections.py` list endpoint) still use the older `if current_user.role != 'admin' and project not in current_user.assigned_projects: raise 403` membership check; new endpoints should use the helper.
 
-**Authorization dependencies**: `get_current_user` (any authenticated, active user), `require_editor` (admin/inspector), `require_admin`. Routes that mutate master-joint/NDT data use `require_editor`; user/project administration uses `require_admin`.
+**Authorization dependencies**: `get_current_user` (any authenticated, active user), `require_editor` (admin/inspector), `require_admin`. Routes that mutate master-joint/NDT data use `require_editor`; user/project administration uses `require_admin`. `UserRole` is a `str` enum, so `current_user.role == 'admin'` comparisons work.
 
-**Startup bootstrap** (`main.py`): `Base.metadata.create_all`, then runtime `ALTER TABLE` column additions listed in `COLUMN_MIGRATIONS` (SQLite only), default admin creation when `DEFAULT_ADMIN_PASSWORD` is set, index creation, timestamp backfill. There is **no Alembic migration history in use**; the scripts under `backend/scripts/migrations/` are one-off scripts.
+**Login lockout** (`auth.py`): 3 consecutive wrong passwords suspend the account for 24 hours (`MAX_FAILED_LOGIN_ATTEMPTS`, `ACCOUNT_SUSPENSION`); `get_current_user` returns 403 while suspended. A correct password still authenticates during a suspension and clears it (anti-DoS). `TEST_LOGIN_BYPASS=true` (non-production only) auto-creates and returns an admin bypass user.
+
+**Token revocation** (`auth.py`): JWTs carry `ver` from `users.token_version`; `get_current_user` rejects a stale version with 401. `POST /api/v1/logout`, password change, and admin reset call `revoke_user_tokens`; `POST /api/v1/refresh` re-issues a token only for an unrevoked session. Threat model: `docs/threat-model.md`.
+
+**Rate limiting** (`app/rate_limit.py`): thread-safe in-process sliding window. `/login` is fixed at 5/min per IP (`_login_attempts` in `routes/auth.py`, reset by conftest between tests); `/verify-token` and the AI routes use `enforce_rate_limit` + `limit_from_env` (`AUTH_VERIFY_RATE_LIMIT`, `AI_RATE_LIMIT`, `AI_ASSISTANT_RATE_LIMIT`). 429s carry `Retry-After`; `limit<=0` disables. It is per-process, so multiple uvicorn workers each get their own window.
+
+**Migrations**: Alembic is the source of truth for schema (`backend/alembic/`, `backend/alembic.ini`; `env.py` reuses `app.database.DATABASE_URL`). Revision `a26a16ee2240` is the initial baseline, `b1f2c3d4e5f6` adds the performance indexes, `c2d3e4f5a6b7` adds `users.token_version`. `backend/scripts/migrations/` are pre-Alembic one-off scripts. A DB created before Alembic must be baselined deliberately (`alembic stamp head`) only after `alembic check` shows no drift.
+
+**Startup bootstrap** (`main.py`): when `RUN_STARTUP_BOOTSTRAP` is true (default, local dev) startup runs `Base.metadata.create_all`, the SQLite-only `ALTER TABLE` entries in `COLUMN_MIGRATIONS`, the welder unique-key rebuild, performance indexes, and the timestamp backfill. When `false` (both compose files set it) startup only seeds the default admin — run `alembic upgrade head` first, as the compose command does. `DEFAULT_ADMIN_PASSWORD` controls admin seeding in both modes.
 
 **Audit**: `routes/structure_inspections.py::_audit` appends plain-text JSON-lines to `backend/logs/YYYY-MM-DD.log`; `/audit-logs/*` endpoints are admin-only.
 
@@ -90,7 +116,8 @@ backend/app/
 ## Frontend architecture
 
 - `contexts/AuthContext.tsx` owns login/logout, token in `localStorage`, current user, and **selectedProject** (also persisted in `localStorage`). Route guards in `App.tsx` (`ProtectedRoute`, `ProjectRequiredRoute`, `AdminRoute`) are UX-only; the backend is the authority.
-- `services/api.ts` is the single axios client (interceptors add the bearer token and redirect on 401) and exposes `ApiService` static methods. `services/apiClient.ts` is a duplicate and unused.
+- `services/api.ts` is the single axios client (interceptors add the bearer token and redirect on 401) and exposes `ApiService` static methods. There is no `apiClient.ts`.
+- `hooks/useAsyncData.ts` is the shared loader hook (deps, `enabled`, `reload`, stale-response guard). `components/Common/AsyncState.tsx` holds the shared `LoadingState` / `EmptyState` / `ErrorState` / `ForbiddenState` / `ReadOnlyBanner`. MaterialRegister is migrated; the other large screens still carry their own loading/error state.
 - Large screens live in `components/Inspection/*` (1k+ lines each) and call `ApiService` with `selectedProject.id`.
 - All backend calls are under `/api/v1`; `REACT_APP_API_URL` overrides the base URL.
 
@@ -98,17 +125,18 @@ backend/app/
 
 - **SQLite vs Postgres**: SQLite is the default for local work and uses `StaticPool` + `check_same_thread=False`. PostgreSQL uses `QueuePool` and session-level timeouts. Some SQL (runtime `ALTER TABLE`, `PRAGMA`) is SQLite-only and silently skipped on Postgres.
 - **SQLAlchemy 2.x**: use `conn.execute(text("SELECT 1"))` — passing a bare string to `execute()` raises. `check_database_health` had this bug; keep queries wrapped in `text()`.
-- **List endpoint truncation**: most list routes default to `limit=100` (max 1000) and the frontend does not paginate. If a screen "loses" rows, check the endpoint default rather than the query.
+- **List endpoint truncation**: list routes default to `limit=1000` (max 5000, `skip` supported) and the frontend does not paginate. If a screen "loses" rows beyond that, check the endpoint default rather than the query. `tests/test_openapi_contract.py` pins these defaults.
 - **`assigned_projects` is dynamic**: don't call `.some()`/length assumptions on it without materializing; prefer a direct `user_projects` query for authorization checks.
-- **Reference documents** (`loop_engineering_pyramid_langgraph_solution.md`, `Maigret_LoopEngineering_LangGraph_Integration.md`, `spec_kit_enterprise.zip`, `.trae/documents/*`) are design/strategy inputs, not runtime code. The Maigret/OSINT blueprint is out of scope for this QA product.
+- **Reference documents** (`Enterprise_Full_Stack_Engineer_Agent_Blueprint.md`, `Agent_Security_Architecture_v2.md`, `Agent design with security v2.md`, `docs/*`, `.trae/documents/*`, `spec_kit_enterprise.zip`) are design/strategy inputs, not runtime code. The Maigret/OSINT blueprint is out of scope for this QA product.
 - **README drift**: the README describes PostgreSQL as the primary DB, port 3000, and test locations that do not exist. Trust the code and this file first.
-- **Docker**: `docker-compose.yml` expects `frontend/Dockerfile`, which is not checked in; the frontend is currently served via the dev server or the Vercel/static build path. Verify Docker frontend builds before relying on `docker compose up`.
-- **Windows**: prefer `scripts/*.ps1`; `backend/venv311` may point at a missing interpreter, so use system Python or create a fresh venv.
+- **Docker**: `frontend/Dockerfile` is a multi-stage Node 18 build served by nginx on port 5000 (SPA config in `frontend/nginx.conf`). Both compose files set `DB_TYPE=postgres`, `RUN_STARTUP_BOOTSTRAP=false`, and run `alembic upgrade head` before uvicorn; `USE_SQLITE` is not read by the app. `nginx/nginx.conf` is an envsubst template — `APP_DOMAIN` must be set for the nginx container.
+- **Metrics**: `/metrics` requires either `METRICS_TOKEN` (bearer, constant-time compare) or an admin JWT, and returns Prometheus text via `generate_latest()`; it is excluded from the OpenAPI schema.
+- **Windows**: prefer `scripts/*.ps1`; `backend/venv311` is gitignored and may point at a missing interpreter (`pyvenv.cfg`), so use system Python (3.13 works) or create a fresh venv.
 - **Secrets**: `.env` files exist in the tree (`frontend/.env` contains a local API URL). Never add real keys; use environment variables in deployment.
 
 ## CI
 
-`.github/workflows/deploy.yml` runs Python syntax checks, the pytest suite (`backend/tests`), the frontend build and typecheck, then jest, then rsyncs/deploys on `main`. A green CI run now means the suites actually passed (the old `|| echo` failures were removed).
+`.github/workflows/deploy.yml` runs Python syntax checks, the pytest suite with a 55% coverage floor (`backend/tests`), the frontend build and typecheck, then jest. A separate `migrations` job starts PostgreSQL 16, runs `alembic upgrade head`, and asserts every `Base.metadata` table exists — a broken migration fails CI. A `security` job runs `pip-audit --strict`, `npm audit --omit=dev --audit-level=high`, and CodeQL (python, javascript-typescript). A green CI run means the suites actually passed. The `deploy` job is **manual-only** (`workflow_dispatch` on `main`), needs `build-and-test`, `migrations`, and `security`, and requires repository variables `DEPLOY_PATH`, `DEPLOY_REPO_URL`, and `APP_DOMAIN`; it no longer clones a hardcoded project.
 
 ## Working style for changes in this repo
 

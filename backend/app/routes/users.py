@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import User as UserModel, Project as ProjectModel
 from app.schemas import User as UserSchema, UserCreate, UserUpdate, UserWithProjects, PasswordChange, PasswordReset, Project as ProjectSchema
-from app.auth import get_current_user, get_password_hash, verify_password, require_admin
+from app.auth import get_current_user, get_password_hash, verify_password, require_admin, revoke_user_tokens
 
 router = APIRouter()
 
@@ -29,7 +29,7 @@ def create_user(user: UserCreate, db: Session = Depends(get_db), current_user: U
     return db_user
 
 @router.get("/users", response_model=list[UserWithProjects])
-def read_users(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), current_user: UserModel = Depends(require_admin)):
+def read_users(skip: int = 0, limit: int = Query(1000, ge=1, le=5000), db: Session = Depends(get_db), current_user: UserModel = Depends(require_admin)):
     users = db.query(UserModel).offset(skip).limit(limit).all()
     return users
 
@@ -96,6 +96,8 @@ def change_password(user_id: int, password_change: PasswordChange, db: Session =
     user.hashed_password = get_password_hash(password_change.new_password)
     user.password_change_required = False  # Clear the flag after password change
     db.commit()
+    # Any session opened with the old password must log in again.
+    revoke_user_tokens(db, user)
     return {"message": "Password updated successfully"}
 
 @router.post("/users/{user_id}/reset-password")
@@ -108,6 +110,7 @@ def reset_password(user_id: int, password_reset: PasswordReset, db: Session = De
     user.hashed_password = get_password_hash(password_reset.new_password)
     user.password_change_required = True  # Force password change on next login
     db.commit()
+    revoke_user_tokens(db, user)
     return {"message": "Password reset successfully. User will be required to change password on next login."}
 
 @router.post("/users/{user_id}/assign-projects")

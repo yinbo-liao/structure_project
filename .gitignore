@@ -128,6 +128,8 @@ check_*.py
 !backend/scripts/migrations/migrate_*.py
 
 # Testing files
+# The broad patterns below are for ad-hoc scratch tests. The committed suites
+# under backend/tests and the colocated frontend tests are re-included.
 *.test.db
 test_*.py
 *_test.py
@@ -137,6 +139,12 @@ test_*.py
 *.spec.tsx
 *.test.ts
 *.test.tsx
+!backend/tests/
+!backend/tests/**
+!frontend/src/**/*.test.ts
+!frontend/src/**/*.test.tsx
+# Re-ignore build artifacts that the re-inclusions above would otherwise expose.
+__pycache__/
 __tests__/
 test-results/
 coverage/

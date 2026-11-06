@@ -30,7 +30,8 @@ from app.schemas import (
     AIImplementationStrategyRequest,
     AIImplementationStrategyResponse,
 )
-from app.auth import get_current_user, require_admin
+from app.auth import ensure_project_access, get_current_user, require_admin
+from app.rate_limit import enforce_rate_limit, limit_from_env
 from app.services.ai_context import (
     AI_MAX_CONTEXT_CHARS,
     AI_MAX_MESSAGE_CHARS,
@@ -55,6 +56,15 @@ AI_ALLOW_MOCK = os.getenv("AI_ALLOW_MOCK", "true").strip().lower() not in {"0", 
 AI_TIMEOUT_SECONDS = float(os.getenv("AI_TIMEOUT_SECONDS", "30"))
 AI_MAX_RETRIES = max(1, int(os.getenv("AI_MAX_RETRIES", "3")))
 AI_SUMMARY_CACHE_TTL = int(os.getenv("AI_SUMMARY_CACHE_TTL", "300"))
+
+
+def _enforce_ai_rate_limit(user) -> None:
+    """Per-user limit for the (potentially paid) LLM endpoints."""
+    enforce_rate_limit(
+        f"ai:{user.id}",
+        limit_from_env("AI_RATE_LIMIT", 30),
+        detail="AI rate limit exceeded. Please try again later.",
+    )
 
 
 async def _post_chat(messages: List[dict], temperature: float = 0.7, max_tokens: int = 2000) -> str:
@@ -192,12 +202,13 @@ async def chat_with_ai(
 ):
     """Interactive AI chat endpoint with project context injection"""
 
+    _enforce_ai_rate_limit(current_user)
+
     if request.project_id is not None:
         project = db.query(ProjectModel).filter(ProjectModel.id == request.project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
 
     messages = [
         {"role": msg.role, "content": sanitize_text(msg.content)}
@@ -247,7 +258,9 @@ async def generate_project_summary(
     current_user: UserModel = Depends(get_current_user)
 ):
     """Generate AI summary for project data"""
-    
+
+    _enforce_ai_rate_limit(current_user)
+
     # Extract project context from the request
     context_data = request.context_data
     
@@ -276,14 +289,15 @@ async def get_ai_project_summary(
     current_user: UserModel = Depends(get_current_user)
 ):
     """Generate AI summary for a specific project"""
-    
+
+    _enforce_ai_rate_limit(current_user)
+
     # Verify project access
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     # Collect aggregated project data for AI analysis (counts only — no full table loads)
     total_joints = db.query(StructureMasterJointList).filter(
@@ -376,7 +390,9 @@ async def get_ai_inspection_summary(
     current_user: UserModel = Depends(get_current_user)
 ):
     """Generate AI summary for a specific inspection"""
-    
+
+    _enforce_ai_rate_limit(current_user)
+
     context_data = {}
     
     if inspection_type == "fitup":
@@ -387,8 +403,7 @@ async def get_ai_inspection_summary(
         
         # Check project access
         project = db.query(ProjectModel).filter(ProjectModel.id == inspection.project_id).first()
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         
         context_data = {
             "inspection_type": "fitup",
@@ -423,8 +438,7 @@ async def get_ai_inspection_summary(
         
         # Check project access
         project = db.query(ProjectModel).filter(ProjectModel.id == inspection.project_id).first()
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         
         context_data = {
             "inspection_type": "final",

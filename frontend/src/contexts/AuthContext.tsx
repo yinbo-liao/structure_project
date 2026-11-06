@@ -86,7 +86,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     }
   };
 
-  const logout = () => {
+  const logout = async () => {
+    // Revoke the token server-side so a copied token stops working; the local
+    // state is cleared even when that call fails (offline, expired session).
+    try {
+      await ApiService.logout();
+    } catch (error) {
+      // Already invalid or unreachable: nothing left to revoke.
+    }
     localStorage.removeItem('token');
     localStorage.removeItem('selectedProject');
     setUser(null);
@@ -117,12 +124,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     return user.role === 'admin';
   };
 
-  const handlePasswordChangeSuccess = () => {
+  const handlePasswordChangeSuccess = async () => {
     setShowPasswordChangeDialog(false);
-    // Refresh user data to update password_change_required flag
-    ApiService.getCurrentUser().then(updatedUser => {
-      setUser(updatedUser);
-    });
+    // Changing the password revokes every token for the account, so the
+    // session must be re-established with the new password.
+    await logout();
   };
 
   const value: AuthContextType = {

@@ -9,6 +9,7 @@ from sqlalchemy.orm import relationship, validates
 from sqlalchemy.sql import func
 from datetime import datetime
 import enum
+import hashlib
 
 from .utils import weld_length
 
@@ -96,8 +97,16 @@ def create_unique_index_name(table_name: str, *columns: str) -> str:
     return f"idx_{table_name}_{'_'.join(columns)}"
 
 def create_unique_constraint_name(table_name: str, *columns: str) -> str:
-    """Generate consistent constraint names"""
-    return f"uq_{table_name}_{'_'.join(columns)}"
+    """Generate consistent constraint names.
+
+    PostgreSQL rejects identifiers longer than 63 characters, so long generated
+    names are truncated and suffixed with a stable hash to stay unique.
+    """
+    name = f"uq_{table_name}_{'_'.join(columns)}"
+    if len(name) <= 63:
+        return name
+    digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
+    return f"{name[:54]}_{digest}"
 
 # ============ CORE MODELS ============
 class User(Base, TimestampMixin):
@@ -116,6 +125,9 @@ class User(Base, TimestampMixin):
     # account is suspended until locked_until (one day).
     failed_login_attempts = Column(Integer, default=0, nullable=False, server_default="0")
     locked_until = Column(DateTime(timezone=True))
+    # Access tokens embed this value; incrementing it revokes every token
+    # issued for the account (logout, password change, forced reset).
+    token_version = Column(Integer, default=0, nullable=False, server_default="0")
     
     # Relationships
     assigned_projects = relationship(
@@ -391,6 +403,8 @@ class StructureMasterJointList(MasterJointList):
         Index(create_unique_index_name(__tablename__, 'ndt_comprehensive_status'), 'ndt_comprehensive_status'),
         Index(create_unique_index_name(__tablename__, 'ndt_last_sync'), 'ndt_last_sync'),
         Index(create_unique_index_name(__tablename__, 'ndt_sync_status'), 'ndt_sync_status'),
+        Index('idx_master_joint_category', 'inspection_category'),
+        Index('idx_structure_master_joint_project_draw', 'project_id', 'draw_no'),
     )
 
 
@@ -467,6 +481,9 @@ class StructureFinalInspection(FinalInspection):
         Index(create_unique_index_name(__tablename__, 'fitup'), 'fitup_id'),
         Index(create_unique_index_name(__tablename__, 'block_no'), 'block_no'),
         Index(create_unique_index_name(__tablename__, 'structure_category'), 'structure_category'),
+        Index('idx_final_date', 'final_date'),
+        Index('idx_structure_final_project_date', 'project_id', 'final_date'),
+        Index('idx_structure_final_result', 'final_result'),
     )
 
 
@@ -524,6 +541,7 @@ class StructureNDTStatusRecord(NDTStatusRecord):
         Index(create_unique_index_name(__tablename__, 'block_no'), 'block_no'),
         Index(create_unique_index_name(__tablename__, 'ndt_type'), 'ndt_type'),
         Index(create_unique_index_name(__tablename__, 'draw_no', 'page_no'), 'draw_no', 'page_no'),
+        Index('idx_structure_ndt_status_project_method', 'project_id', 'ndt_type'),
     )
 
 

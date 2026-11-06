@@ -358,7 +358,7 @@ export interface NDTStatusRecord {
 export interface AuthContextType {
   user: User | null;
   login: (email: string, password: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   loading: boolean;
   selectedProject: Project | null;
   setSelectedProject: (project: Project | null) => void;

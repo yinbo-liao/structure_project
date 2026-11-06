@@ -38,6 +38,7 @@ os.environ.update(
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
+from app.rate_limit import limiter as rate_limiter  # noqa: E402
 from app.routes import auth as auth_routes  # noqa: E402
 
 
@@ -61,13 +62,19 @@ def db_session():
 
 @pytest.fixture(autouse=True)
 def reset_login_rate_limiter():
-    """Each test starts with a clean per-IP login attempt window."""
+    """Each test starts with clean rate-limit windows."""
     auth_routes._login_attempts.clear()
+    rate_limiter.reset()
     yield
 
 
 @pytest.fixture(scope="session")
 def admin_token(client):
+    # Session-scoped fixtures are instantiated before the function-scoped
+    # autouse reset, so an earlier login-burst test may have filled the
+    # per-IP window. Clear it first.
+    auth_routes._login_attempts.clear()
+    rate_limiter.reset()
     response = client.post(
         "/api/v1/login",
         json={"username": "admin@mpdms.com", "password": "admin123"},

@@ -59,7 +59,38 @@ def test_ai_chat_returns_mock_answer_without_api_key(client, admin_headers):
     assert body["message"]["role"] == "assistant"
 
 
-def test_metrics_endpoint(client):
+def test_metrics_requires_authentication(client):
     response = client.get("/metrics")
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+def test_metrics_rejects_a_non_admin_token(client, make_user):
+    _, headers = make_user(role="inspector")
+    assert client.get("/metrics", headers=headers).status_code == 401
+
+
+def test_metrics_returns_prometheus_text_for_admins(client, admin_headers):
+    response = client.get("/metrics", headers=admin_headers)
     assert response.status_code == 200
-    assert response.json()["database"]["type"] == "sqlite"
+    assert response.headers["content-type"].startswith("text/plain")
+    body = response.text
+    assert "# TYPE mpdms_database_up gauge" in body
+    assert "mpdms_database_up 1.0" in body
+    assert "mpdms_users_total" in body
+
+
+def test_metrics_accepts_a_scraper_token(client, monkeypatch):
+    monkeypatch.setenv("METRICS_TOKEN", "scrape-token")
+    assert client.get("/metrics").status_code == 401
+    assert (
+        client.get(
+            "/metrics", headers={"Authorization": "Bearer wrong-token"}
+        ).status_code
+        == 401
+    )
+    response = client.get(
+        "/metrics", headers={"Authorization": "Bearer scrape-token"}
+    )
+    assert response.status_code == 200
+    assert "mpdms_database_up" in response.text

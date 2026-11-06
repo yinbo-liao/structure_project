@@ -20,26 +20,34 @@ services:
       context: ../backend
       dockerfile: Dockerfile
     environment:
+      DB_TYPE: postgres
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       SECRET_KEY: ${SECRET_KEY}
-      ALLOWED_HOSTS: app.sampleproject.site,api.sampleproject.site
-      ALLOW_ORIGINS: https://app.sampleproject.site
+      ALLOWED_HOSTS: ${APP_DOMAIN:?set APP_DOMAIN},api.${APP_DOMAIN:?set APP_DOMAIN}
+      ALLOW_ORIGINS: https://${APP_DOMAIN:?set APP_DOMAIN}
       TEST_LOGIN_BYPASS: "false"
-      USE_SQLITE: "false"
+      # Scraper token for /metrics; when empty, only an admin JWT can read it.
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      # Schema is owned by Alembic; startup only seeds the default admin.
+      RUN_STARTUP_BOOTSTRAP: "false"
     depends_on:
       db:
         condition: service_healthy
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+    command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4"
     expose:
       - "8000"
     restart: unless-stopped
 
   nginx:
     image: nginx:stable
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN}
+      # Render nginx.conf from the template on container start (envsubst).
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
     depends_on:
       - api
     volumes:
-      - ../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../nginx/nginx.conf:/etc/nginx/templates/nginx.conf.template:ro
       - ../frontend/build:/usr/share/nginx/html:ro
       - certbot_webroot:/var/www/certbot
       - letsencrypt:/etc/letsencrypt

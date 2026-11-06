@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth import ensure_project_access, get_current_user
 from app.database import get_db
 from app.models import Project as ProjectModel, User as UserModel
+from app.rate_limit import enforce_rate_limit, limit_from_env
 from app.schemas import (
     AIAssistantRequest,
     AIAssistantResponse,
@@ -21,6 +22,15 @@ from app.services.data_quality_service import scan_project_cached
 router = APIRouter()
 
 _VALID_SEVERITIES = {"high", "medium", "low"}
+
+
+def _enforce_ai_rate_limit(user: UserModel) -> None:
+    """Per-user limit for assistant calls (retrieval + optional LLM)."""
+    enforce_rate_limit(
+        f"ai-assistant:{user.id}",
+        limit_from_env("AI_ASSISTANT_RATE_LIMIT", 30),
+        detail="AI assistant rate limit exceeded. Please try again later.",
+    )
 
 
 def _require_project(db: Session, current_user: UserModel, project_id: int) -> ProjectModel:
@@ -46,6 +56,7 @@ def get_project_data_quality(
     Findings are advisory only; this endpoint never modifies QA data and does
     not require an LLM key.
     """
+    _enforce_ai_rate_limit(current_user)
     _require_project(db, current_user, project_id)
     result = scan_project_cached(db, project_id)
 
@@ -80,6 +91,7 @@ def assistant_chat(
     """
     if os.getenv("AI_ASSISTANT_ENABLED", "true").strip().lower() in {"0", "false", "no"}:
         raise HTTPException(status_code=503, detail="AI assistant is disabled")
+    _enforce_ai_rate_limit(current_user)
     _require_project(db, current_user, payload.project_id)
     service = AssistantService(db, current_user, payload.project_id)
     return service.chat(payload.message, payload.conversation_id)

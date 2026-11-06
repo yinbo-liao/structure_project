@@ -32,7 +32,14 @@ from app.schemas import (
     NDTTest as NDTTestSchema, NDTTestCreate, StructureNDTStatusRecord as StructureNDTStatusRecordSchema,
     normalize_inspection_category
 )
-from app.auth import ensure_project_access, get_current_user, require_editor, require_admin
+from app.auth import (
+    ensure_project_access,
+    get_current_user,
+    get_user_project_ids,
+    require_editor,
+    require_admin,
+    user_can_access_project,
+)
 from sqlalchemy.orm import joinedload
 from app.services.ndt_sync_service import NDTSyncService
 
@@ -180,7 +187,7 @@ def get_audit_log_by_date(
 @router.get("/structure/master-joint-list", response_model=List[StructureMasterJointSchema])
 def get_structure_master_joint_list(
     skip: int = 0,
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(1000, ge=1, le=5000),
     project_id: Optional[int] = Query(None),
     structure_category: Optional[str] = Query(None),
     page_no: Optional[str] = Query(None),
@@ -197,13 +204,12 @@ def get_structure_master_joint_list(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(StructureMasterJointList.project_id == project_id)
     else:
         # Only show master joints for projects user has access to
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureMasterJointList.project_id.in_(user_project_ids))
     
     # Additional filters
@@ -295,8 +301,7 @@ def update_structure_master_joint(
     if not joint:
         raise HTTPException(status_code=404, detail="Structure master joint not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == joint.project_id).first()
-    if current_user.role != 'admin' and project.id not in [p.id for p in current_user.assigned_projects]:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
 
     update_data = joint_update if isinstance(joint_update, dict) else joint_update.model_dump(exclude_unset=True)
     immutable = {"id", "project_id", "created_at"}
@@ -320,8 +325,7 @@ def delete_structure_master_joint(
     if not joint:
         raise HTTPException(status_code=404, detail="Structure master joint not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == joint.project_id).first()
-    if current_user.role != 'admin' and project.id not in [p.id for p in current_user.assigned_projects]:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     db.delete(joint)
     db.commit()
     return {"message": "Structure master joint deleted successfully"}
@@ -514,7 +518,7 @@ def upload_structure_master_joint_list(
 @router.get("/structure/material-register", response_model=List[StructureMaterialRegisterSchema])
 def get_structure_material_register(
     skip: int = 0,
-    limit: int = Query(100, ge=1, le=1000, description="Number of records to return (1-1000)"),
+    limit: int = Query(1000, ge=1, le=5000, description="Number of records to return (1-5000)"),
     project_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
@@ -525,12 +529,11 @@ def get_structure_material_register(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(StructureMaterialRegister.project_id == project_id)
     else:
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureMaterialRegister.project_id.in_(user_project_ids))
     
     return query.offset(skip).limit(limit).all()
@@ -602,8 +605,7 @@ def upload_structure_material_register(
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if current_user.role != 'admin' and project.id not in [p.id for p in current_user.assigned_projects]:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     allowed_types = [
         'text/csv',
@@ -806,8 +808,7 @@ def update_structure_material_register(
     if not rec:
         raise HTTPException(status_code=404, detail="Material record not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == rec.project_id).first()
-    if current_user.role != 'admin' and project.id not in [p.id for p in current_user.assigned_projects]:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     # Validate structure category if provided in payload (accept "Type-I", "TYPE I", "type 1", ...)
     allowed_structure_categories = ['type-I', 'type-II', 'type-III', 'Special']
@@ -853,8 +854,7 @@ def delete_structure_material_register(
     if not rec:
         raise HTTPException(status_code=404, detail="Material record not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == rec.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     db.delete(rec)
     db.commit()
     return {"message": "Structure material record deleted successfully"}
@@ -863,7 +863,7 @@ def delete_structure_material_register(
 @router.get("/structure/fitup-inspection", response_model=List[StructureFitUpInspectionSchema])
 def get_structure_fitup_inspections(
     skip: int = 0,
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(1000, ge=1, le=5000),
     project_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
@@ -874,12 +874,11 @@ def get_structure_fitup_inspections(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(StructureFitUpInspection.project_id == project_id)
     else:
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureFitUpInspection.project_id.in_(user_project_ids))
     
     return query.offset(skip).limit(limit).all()
@@ -895,12 +894,11 @@ def get_structure_fitup_filters(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(StructureFitUpInspection.project_id == project_id)
     else:
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureFitUpInspection.project_id.in_(user_project_ids))
 
     rows = query.all()
@@ -925,8 +923,7 @@ def get_pending_final_inspections(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
 
     # Subquery for existing final inspections fitup_ids
     existing_finals = db.query(StructureFinalInspection.fitup_id).filter(
@@ -1035,8 +1032,7 @@ def update_structure_fitup_inspection(
     
     # Check project access
     project = db.query(ProjectModel).filter(ProjectModel.id == fitup.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     if (current_user.role or '').lower() == 'inspector':
         s = (fitup.fit_up_result or '').lower()
@@ -1136,7 +1132,7 @@ def bulk_create_or_update_fitup_from_master_joints(
                 skipped_count += 1
                 continue
 
-            if current_user.role != 'admin' and project not in current_user.assigned_projects:
+            if not user_can_access_project(db, current_user, project.id if project else None):
                 errors.append(f"Master Joint ID {master_joint_id}: Not authorized to access this project")
                 skipped_count += 1
                 continue
@@ -1224,8 +1220,7 @@ def delete_structure_fitup_inspection(
     
     # Check project access
     project = db.query(ProjectModel).filter(ProjectModel.id == fitup.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     before = _audit_snapshot(fitup)
     db.delete(fitup)
@@ -1246,8 +1241,7 @@ def sync_structure_fitup_materials(
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
 
     query = db.query(StructureFitUpInspection).filter(StructureFitUpInspection.project_id == project_id)
     if fitup_ids:
@@ -1308,7 +1302,7 @@ def sync_structure_fitup_materials(
 @router.get("/structure/final-inspection", response_model=List[StructureFinalInspectionSchema])
 def get_structure_final_inspections(
     skip: int = 0,
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(1000, ge=1, le=5000),
     project_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
@@ -1319,12 +1313,11 @@ def get_structure_final_inspections(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(StructureFinalInspection.project_id == project_id)
     else:
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureFinalInspection.project_id.in_(user_project_ids))
     
     final_inspections = query.offset(skip).limit(limit).all()
@@ -1352,12 +1345,11 @@ def get_structure_final_filters(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(StructureFinalInspection.project_id == project_id)
     else:
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureFinalInspection.project_id.in_(user_project_ids))
 
     rows = query.all()
@@ -1566,7 +1558,7 @@ def bulk_update_final_inspections(
             
             # Check project access
             project = db.query(ProjectModel).filter(ProjectModel.id == final.project_id).first()
-            if current_user.role != 'admin' and project not in current_user.assigned_projects:
+            if not user_can_access_project(db, current_user, project.id if project else None):
                 errors.append(f"Final ID {final_id}: Not authorized to access this project")
                 continue
             
@@ -1648,8 +1640,7 @@ def update_structure_final_inspection(
     
     # Check project access
     project = db.query(ProjectModel).filter(ProjectModel.id == final.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     if (current_user.role or '').lower() == 'inspector':
         s = (final.final_result or '').lower()
@@ -1731,8 +1722,7 @@ def delete_structure_final_inspection(
     
     # Check project access
     project = db.query(ProjectModel).filter(ProjectModel.id == final.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     # Cascade delete dependent records referencing this final
     db.query(StructureNDTStatusRecord).filter(StructureNDTStatusRecord.final_id == final.id).delete(synchronize_session=False)
@@ -1752,7 +1742,7 @@ def delete_structure_final_inspection(
 @router.get("/structure/ndt-requests", response_model=List[StructureNDTRequestSchema])
 def get_structure_ndt_requests(
     skip: int = 0,
-    limit: int = 100,
+    limit: int = Query(1000, ge=1, le=5000),
     project_id: Optional[int] = Query(None),
     status: Optional[str] = Query(None),
     db: Session = Depends(get_db),
@@ -1764,12 +1754,11 @@ def get_structure_ndt_requests(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(StructureNDTRequest.project_id == project_id)
     else:
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureNDTRequest.project_id.in_(user_project_ids))
     
     if status:
@@ -1996,8 +1985,7 @@ def update_structure_ndt_status(
     
     # Check project access
     project = db.query(ProjectModel).filter(ProjectModel.id == ndt.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     new_status = status_update.get("status")
     # Allow "RFI Raised" as a valid status
@@ -2097,8 +2085,7 @@ def update_structure_ndt_request(
     if not ndt:
         raise HTTPException(status_code=404, detail="Structure NDT request not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == ndt.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
 
     before = _audit_snapshot(ndt)
     update_data = payload if isinstance(payload, dict) else payload.model_dump(exclude_unset=True)
@@ -2223,8 +2210,7 @@ def delete_structure_ndt_request(
     if not ndt:
         raise HTTPException(status_code=404, detail="Structure NDT request not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == ndt.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     before = _audit_snapshot(ndt)
     db.delete(ndt)
     db.commit()
@@ -2238,7 +2224,7 @@ def delete_structure_ndt_request(
 @router.get("/structure/ndt-tests", response_model=List[NDTTestSchema])
 def get_structure_ndt_tests(
     skip: int = 0,
-    limit: int = 100,
+    limit: int = Query(1000, ge=1, le=5000),
     project_id: Optional[int] = Query(None),
     final_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
@@ -2249,12 +2235,11 @@ def get_structure_ndt_tests(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(NDTTest.project_id == project_id)
     else:
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(NDTTest.project_id.in_(user_project_ids))
     if final_id:
         query = query.filter(NDTTest.final_id == final_id)
@@ -2300,8 +2285,7 @@ def update_structure_ndt_test(
     if not ndt:
         raise HTTPException(status_code=404, detail="NDT test not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == ndt.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     update_data = payload if isinstance(payload, dict) else payload.model_dump(exclude_unset=True)
     
@@ -2334,8 +2318,7 @@ def delete_structure_ndt_test(
     if not ndt:
         raise HTTPException(status_code=404, detail="NDT test not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == ndt.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     before = _audit_snapshot(ndt)
     db.delete(ndt)
     db.commit()
@@ -2366,8 +2349,7 @@ def get_structure_ndt_status(
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     # Query NDT status records with joins to validate relationships
     q = db.query(StructureNDTStatusRecord).join(
@@ -2403,6 +2385,8 @@ def get_structure_ndt_status(
 @router.get("/structure/ndt-status-records", response_model=List[StructureNDTStatusRecordSchema])
 def get_structure_ndt_status_records(
     project_id: int = Query(...),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(1000, ge=1, le=5000),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
@@ -2416,8 +2400,7 @@ def get_structure_ndt_status_records(
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     # Query NDT status records with joins to validate relationships
     q = db.query(StructureNDTStatusRecord).join(
@@ -2447,7 +2430,7 @@ def get_structure_ndt_status_records(
         StructureNDTStatusRecord.ndt_type.isnot(None)
     )
     
-    return q.all()
+    return q.offset(skip).limit(limit).all()
 
 # Structure NDT Requirements Routes
 @router.get("/structure/ndt-requirements", response_model=List[dict])
@@ -2459,8 +2442,7 @@ def get_structure_ndt_requirements(
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if current_user.role != 'admin' and project.id not in [p.id for p in current_user.assigned_projects]:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     requirements = db.query(NDTRequirement).filter(NDTRequirement.project_id == project_id).all()
     return [{"method": req.method, "required": req.required} for req in requirements]
@@ -2487,7 +2469,7 @@ def create_structure_ndt_requirement(
 @router.get("/wps-register")
 def get_wps_register(
     skip: int = 0,
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(1000, ge=1, le=5000),
     project_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
@@ -2497,12 +2479,11 @@ def get_wps_register(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project.id not in [p.id for p in current_user.assigned_projects]:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(WPSRegister.project_id == project_id)
     else:
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(WPSRegister.project_id.in_(user_project_ids))
     return query.offset(skip).limit(limit).all()
 
@@ -2697,8 +2678,7 @@ def update_wps_register(
     if not wps:
         raise HTTPException(status_code=404, detail="WPS not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == wps.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     for k, v in payload.items():
         setattr(wps, k, v)
     db.commit()
@@ -2715,8 +2695,7 @@ def delete_wps_register(
     if not wps:
         raise HTTPException(status_code=404, detail="WPS not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == wps.project_id).first()
-    if current_user.role != 'admin' and project.id not in [p.id for p in current_user.assigned_projects]:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     db.delete(wps)
     db.commit()
     return {"message": "WPS deleted successfully"}
@@ -2752,7 +2731,7 @@ def _welder_duplicate_detail(key) -> str:
 @router.get("/welder-register")
 def get_welder_register(
     skip: int = 0,
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(1000, ge=1, le=5000),
     project_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
@@ -2762,12 +2741,11 @@ def get_welder_register(
         project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-        if current_user.role != 'admin' and project.id not in [p.id for p in current_user.assigned_projects]:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         query = query.filter(WelderRegister.project_id == project_id)
     else:
         if current_user.role != 'admin':
-            user_project_ids = [p.id for p in current_user.assigned_projects]
+            user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(WelderRegister.project_id.in_(user_project_ids))
     return query.offset(skip).limit(limit).all()
 
@@ -3004,8 +2982,7 @@ def update_welder_register(
     if not welder:
         raise HTTPException(status_code=404, detail="Welder not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == welder.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     try:
         pt_date = payload.get('production_test_date')
         if pt_date:
@@ -3056,8 +3033,7 @@ def delete_welder_register(
     if not welder:
         raise HTTPException(status_code=404, detail="Welder not found")
     project = db.query(ProjectModel).filter(ProjectModel.id == welder.project_id).first()
-    if current_user.role != 'admin' and project.id not in [p.id for p in current_user.assigned_projects]:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     db.delete(welder)
     db.commit()
     return {"message": "Welder deleted successfully"}
@@ -3206,8 +3182,7 @@ def update_structure_ndt_status_record(
             raise HTTPException(status_code=404, detail="Record not found")
             
         project = db.query(ProjectModel).filter(ProjectModel.id == rec.project_id).first()
-        if current_user.role != 'admin' and project not in current_user.assigned_projects:
-            raise HTTPException(status_code=403, detail="Not authorized to access this project")
+        ensure_project_access(db, current_user, project.id)
         
         # Validate the report number only when it is actually being changed, so editing
         # other fields does not fail on a legacy free-text value already stored.
@@ -3281,8 +3256,7 @@ def delete_structure_ndt_status_record(
         raise HTTPException(status_code=404, detail="Record not found")
         
     project = db.query(ProjectModel).filter(ProjectModel.id == rec.project_id).first()
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
         
     # Also delete corresponding NDT tests
     if rec.ndt_type:
@@ -3323,7 +3297,7 @@ def bulk_create_final_inspections_from_fitup(
             
             # Check project access
             project = db.query(ProjectModel).filter(ProjectModel.id == fitup.project_id).first()
-            if current_user.role != 'admin' and project not in current_user.assigned_projects:
+            if not user_can_access_project(db, current_user, project.id if project else None):
                 errors.append(f"Fit-up ID {fitup_id}: Not authorized to access this project")
                 skipped_count += 1
                 continue

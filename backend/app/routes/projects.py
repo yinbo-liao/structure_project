@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, case, extract, and_
 from datetime import datetime, date, timedelta
@@ -19,7 +19,7 @@ from app.models import (
     WelderRegister
 )
 from app.schemas import Project as ProjectSchema, ProjectCreate, ProjectSummary, ProjectWithUsers, _ProjectBasic, WeeklyNDTSummary
-from app.auth import get_current_user, require_admin
+from app.auth import ensure_project_access, get_current_user, require_admin
 
 router = APIRouter()
 
@@ -42,11 +42,17 @@ def create_project(project: ProjectCreate, db: Session = Depends(get_db), curren
     return serialized
 
 @router.get("/projects", response_model=list[_ProjectBasic])
-def read_projects(db: Session = Depends(get_db), current_user: UserModel = Depends(get_current_user)):
+def read_projects(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(1000, ge=1, le=5000),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user),
+):
     if current_user.role == 'admin':
-        projects = db.query(ProjectModel).all()
+        projects = db.query(ProjectModel).offset(skip).limit(limit).all()
     else:
-        projects = current_user.assigned_projects
+        # assigned_projects is lazy="dynamic": it is a query, not a list.
+        projects = current_user.assigned_projects.offset(skip).limit(limit).all()
 
     for p in projects:
         val = getattr(p, "project_type", None)
@@ -66,8 +72,7 @@ def read_project(project_id: int, db: Session = Depends(get_db), current_user: U
         raise HTTPException(status_code=404, detail="Project not found")
     
     # Check access permissions
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
     
     if not getattr(project, "project_type", None) or str(getattr(project, "project_type", "")).strip() == "":
         setattr(project, "project_type", "structure")
@@ -114,8 +119,7 @@ def get_project_summary(project_id: int, db: Session = Depends(get_db), current_
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
 
     from app.services.project_summary_service import build_project_summary
 
@@ -133,8 +137,7 @@ def get_weekly_ndt_summary(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
-    if current_user.role != 'admin' and project not in current_user.assigned_projects:
-        raise HTTPException(status_code=403, detail="Not authorized to access this project")
+    ensure_project_access(db, current_user, project.id)
 
     # Get the most recent NDT request date to determine date range
     # Structure only - no pipe models exist
