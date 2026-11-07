@@ -36,6 +36,29 @@ npm start
 
 The frontend build reads `REACT_APP_API_URL` at **build time** (CRA). For local dev, `frontend/.env` sets `http://127.0.0.1:8000/api/v1`.
 
+## End-to-end tests (Playwright)
+
+The E2E specs drive a **running** stack, not a mocked API.
+
+```powershell
+cd frontend
+npm run e2e:install        # one-time Chromium download
+npm start                  # frontend on :5000
+# in another shell: start the backend on :8000
+npm run e2e                # login specs run; authenticated flow is skipped
+$env:E2E_EMAIL = "admin@mpdms.com"; $env:E2E_PASSWORD = "<seeded password>"
+npm run e2e                # adds the login → project → inspection screens flow
+```
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `E2E_BASE_URL` | `http://localhost:5000` | Origin the specs drive |
+| `E2E_EMAIL` / `E2E_PASSWORD` | unset | Credentials for the authenticated flow; unset ⇒ that spec is skipped |
+
+The account needs at least one **structure** project. Screens are asserted by
+their `h1` heading and by the absence of the shared error alert, so a failing
+API call fails the run.
+
 ## Backend environment variables
 
 ### Required in production

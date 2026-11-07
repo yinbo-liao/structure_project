@@ -5,6 +5,9 @@ import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 import { NDTStatusRecord, NDTTest, NDTRequest, FinalInspection } from '../../types';
 import { calculateWeldLengthFromDiameter, validateWeldLength, isPipeProject } from '../../utils/weldLengthCalculator';
+import { ErrorState, LoadingState } from '../Common/AsyncState';
+import { NDTRejectRateSummary } from './NDTRejectRateSummary';
+import { downloadCsv } from '../../utils/csv';
 
 const NDTStatus: React.FC = () => {
   const { selectedProject, canEdit, user, isAdmin, canDelete } = useAuth();
@@ -824,49 +827,40 @@ const NDTStatus: React.FC = () => {
       ? ['Block No', 'Drawing No', 'Structure Category', 'Page No', 'Joint No', 'Weld Type', 'Weld Size', 'NDT Method', 'Report No', 'Result']
       : ['System No', 'Line No', 'Spool No', 'Joint No', 'Weld Type', 'Weld Size', 'Pipe Dia', 'NDT Method', 'Report No', 'Result'];
     
-    const csvContent = [
-      headers.join(','),
-      ...displayRows.map(row => {
-        const data = isStructureProject
-          ? [
-              row.block_no || '',
-              row.system_no || '',
-              row.line_no || '',
-              row.spool_no || '',
-              row.joint_no || '',
-              row.weld_type || '',
-              row.weld_size || '',
-              row.method || '',
-              row.report_no || '',
-              row.result || ''
-            ]
-          : [
-              row.system_no || '',
-              row.line_no || '',
-              row.spool_no || '',
-              row.joint_no || '',
-              row.weld_type || '',
-              row.weld_size || '',
-              row.pipe_dia || '',
-              row.method || '',
-              row.report_no || '',
-              row.result || ''
-            ];
-        return data.map(field => `"${String(field).replace(/"/g, '""')}"`).join(',');
-      })
-    ].join('\n');
+    const dataRows = displayRows.map(row => {
+      const data = isStructureProject
+        ? [
+            row.block_no || '',
+            row.system_no || '',
+            row.line_no || '',
+            row.spool_no || '',
+            row.joint_no || '',
+            row.weld_type || '',
+            row.weld_size || '',
+            row.method || '',
+            row.report_no || '',
+            row.result || ''
+          ]
+        : [
+            row.system_no || '',
+            row.line_no || '',
+            row.spool_no || '',
+            row.joint_no || '',
+            row.weld_type || '',
+            row.weld_size || '',
+            row.pipe_dia || '',
+            row.method || '',
+            row.report_no || '',
+            row.result || ''
+          ];
+      return data;
+    });
 
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement('a');
-    if (link.download !== undefined) {
-      const url = URL.createObjectURL(blob);
-      link.setAttribute('href', url);
-      link.setAttribute('download', `${isStructureProject ? 'structure' : 'pipe'}_ndt_status.csv`);
-      link.style.visibility = 'hidden';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    }
+    downloadCsv(
+      `${isStructureProject ? 'structure' : 'pipe'}_ndt_status_${new Date().toISOString().slice(0, 10)}.csv`,
+      headers,
+      dataRows
+    );
   };
 
   const buildInlineForm = (d: DisplayRow): InlineForm => {
@@ -960,15 +954,10 @@ const NDTStatus: React.FC = () => {
   return (
     <Container maxWidth={false} sx={{ mt: 4, px: 2 }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Typography variant="h4">{isStructureProject ? 'Structure NDT Status' : 'Pipe NDT Status'}</Typography>
+        <Typography variant="h4" component="h1">{isStructureProject ? 'Structure NDT Status' : 'Pipe NDT Status'}</Typography>
       </Box>
-      {error && (
-        <Box sx={{ mb: 2 }}>
-          <Paper sx={{ p: 2, bgcolor: 'error.light' }}>
-            <Typography color="error.contrastText">{error}</Typography>
-          </Paper>
-        </Box>
-      )}
+      {error && <ErrorState message={error} onRetry={load} />}
+      {loading && rows.length === 0 && <LoadingState label="Loading NDT status records…" />}
       {duplicateKeys.list.length > 0 && (
         <Box sx={{ mb: 2 }}>
           <Paper sx={{ p: 2, bgcolor: 'warning.light' }}>
@@ -1018,58 +1007,12 @@ const NDTStatus: React.FC = () => {
         </Box>
       )}
 
-      {/* Reject Rate Summary */}
-      {Object.keys(rejectRates).length > 0 && (
-        <Box sx={{ mb: 2 }}>
-          <Paper sx={{ p: 2, bgcolor: 'info.light' }}>
-            <Typography variant="h6" gutterBottom>NDT Reject Rate Summary</Typography>
-            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
-              {Object.entries(rejectRates).map(([method, stats]) => {
-                const isJointMethod = stats.mode === 'joint';
-                const totalLabel = isJointMethod
-                  ? `Total Joints: ${stats.totalJoints || 0}`
-                  : `Total Length: ${Number(stats.totalLength || 0).toFixed(1)} mm`;
-                const rejectedLabel = isJointMethod
-                  ? `Rejected: ${stats.rejectedJoints || 0} joints`
-                  : `Rejected: ${Number(stats.rejectedLength || 0).toFixed(1)} mm`;
-                const rateValue = Number(stats.rejectRate || 0);
-                const measurementUnit = stats.measurement || (isJointMethod ? 'joints' : 'mm');
+      <NDTRejectRateSummary rates={rejectRates} />
 
-                return (
-                  <Box key={method} sx={{ 
-                    p: 1.5, 
-                    border: '1px solid', 
-                    borderColor: 'divider', 
-                    borderRadius: 1,
-                    minWidth: 160,
-                    backgroundColor: 'background.paper'
-                  }}>
-                    <Typography variant="subtitle1" fontWeight="bold">{method}</Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      {isJointMethod ? 'Joint-based' : 'Length-based'} ({measurementUnit})
-                    </Typography>
-                    <Typography variant="body2" sx={{ mt: 0.5 }}>{totalLabel}</Typography>
-                    <Typography variant="body2" color="error">{rejectedLabel}</Typography>
-                    <Typography variant="body2" color={rateValue > 5 ? 'error' : 'success'} fontWeight="bold">
-                      Reject Rate: {rateValue.toFixed(1)}%
-                    </Typography>
-                  </Box>
-                );
-              })}
-            </Box>
-            <Typography variant="caption" sx={{ mt: 1, display: 'block' }}>
-              Reject Rate Calculation: For length-based methods (RT, UT, MPI, PT) = (Rejected Length / Total Weld Length) × 100%
-              <br />
-              For joint-based methods (PMI, FT) = (Rejected Joints / Total Joints) × 100%
-            </Typography>
-          </Paper>
-        </Box>
-      )}
-      
       <Paper>
         {/* Search Filters */}
         <Box sx={{ px: 2, py: 2, borderBottom: '1px solid #e0e0e0' }}>
-          <Typography variant="subtitle1" gutterBottom>Search Filters</Typography>
+          <Typography variant="subtitle1" component="h2" gutterBottom>Search Filters</Typography>
           <Grid container spacing={2}>
             <Grid item xs={12} sm={6} md={2.4}>
               <TextField
@@ -1188,7 +1131,7 @@ const NDTStatus: React.FC = () => {
         
         {/* Method Filter */}
         <Box sx={{ px: 2, py: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Typography variant="subtitle1" sx={{ mr: 2 }}>Method:</Typography>
+          <Typography variant="subtitle1" component="p" sx={{ mr: 2 }}>Method:</Typography>
           <Button variant={methodFilter === 'All' ? 'contained' : 'outlined'} size="small" onClick={() => { setMethodFilter('All'); setPage(0); }}>All</Button>
           {requestedMethods.map((m: string) => (
             <Button key={m} variant={methodFilter === m ? 'contained' : 'outlined'} size="small" onClick={() => { setMethodFilter(m); setPage(0); }}>{m}</Button>
@@ -1200,7 +1143,11 @@ const NDTStatus: React.FC = () => {
         <Table>
           <TableHead>
             <TableRow>
-              <TableCell padding="checkbox" />
+              <TableCell padding="checkbox">
+                <Box component="span" sx={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
+                  Select
+                </Box>
+              </TableCell>
               <TableCell><strong>{isStructureProject ? 'Drawing No' : 'System No'}</strong></TableCell>
               <TableCell><strong>{isStructureProject ? 'Structure Category' : 'Line No'}</strong></TableCell>
               <TableCell><strong>{isStructureProject ? 'Page No' : 'Spool No'}</strong></TableCell>

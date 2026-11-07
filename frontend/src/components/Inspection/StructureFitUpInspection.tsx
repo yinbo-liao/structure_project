@@ -13,7 +13,6 @@ import {
   TableRow,
   Chip,
   IconButton,
-  CircularProgress,
   Alert,
   Card,
   CardContent,
@@ -35,6 +34,8 @@ import { Assignment, Refresh, Add, Edit, Delete, Warning, Info, Save, Cancel, Sy
 import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 import { FitUpInspection as FitUpInspectionType, MaterialRegister as MaterialRegisterType, MasterJointList as MasterJointListType } from '../../types';
+import { ErrorState, LoadingState } from '../Common/AsyncState';
+import { downloadCsv } from '../../utils/csv';
 
 type NewFitUpInspection = Omit<FitUpInspectionType, 'id' | 'project_id' | 'created_at' | 'updated_at'> & {
   inspection_category?: 'type-I' | 'type-II' | 'type-III' | 'Special';
@@ -717,17 +718,7 @@ const StructureFitUpInspection: React.FC = () => {
       ];
     });
 
-    const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
-    const csv = [headers.map(escape).join(','), ...rows.map((row) => row.map(escape).join(','))].join('\r\n');
-    const blob = new Blob(["\ufeff" + csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `structure_fitup_records_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadCsv(`structure_fitup_records_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
   };
 
   const filteredRecords = records.filter(r => {
@@ -770,7 +761,7 @@ const StructureFitUpInspection: React.FC = () => {
             <Typography variant="h4" component="h1" gutterBottom>
               Structure Fit-up Inspection
             </Typography>
-            <Typography variant="subtitle1" color="textSecondary">
+            <Typography variant="subtitle1" component="p" color="textSecondary">
               {selectedProject.name} ({selectedProject.code})
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.5 }}>
@@ -850,23 +841,13 @@ const StructureFitUpInspection: React.FC = () => {
         </Alert>
       )}
 
-      {/* Error Alert */}
-      {error && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError(null)}>
-          {error}
-        </Alert>
-      )}
+      {error && <ErrorState message={error} onRetry={fetchFitUpRecords} />}
 
-      {/* Loading State */}
-      {loading && (
-        <Box sx={{ display: 'flex', justifyContent: 'center', my: 4 }}>
-          <CircularProgress />
-        </Box>
-      )}
+      {loading && <LoadingState label="Loading fit-up records…" />}
 
       {!loading && (
         <Paper sx={{ p: 2, mb: 3 }}>
-          <Typography variant="h6" gutterBottom>
+          <Typography variant="h6" component="h2" gutterBottom>
             Search Fit-up Records
           </Typography>
           <Grid container spacing={2}>
@@ -988,8 +969,6 @@ const StructureFitUpInspection: React.FC = () => {
                   <TableRow
                     key={record.id}
                     hover
-                    role="checkbox"
-                    aria-checked={selectedRows.includes(record.id)}
                     selected={selectedRows.includes(record.id)}
                     data-has-final-inspection={finalFitupIds.has(record.id) ? 'true' : undefined}
                     sx={finalFitupIds.has(record.id) ? {
@@ -1003,6 +982,7 @@ const StructureFitUpInspection: React.FC = () => {
                       <Checkbox
                         checked={selectedRows.includes(record.id)}
                         onChange={(event) => handleClick(event as any, record.id)}
+                        inputProps={{ 'aria-label': `select ${record.joint_no || 'row'}` }}
                       />
                     </TableCell>
                     <TableCell sx={{ padding: '12px 16px' }}>
@@ -1170,22 +1150,22 @@ const StructureFitUpInspection: React.FC = () => {
                       <TableCell sx={{ padding: '12px 16px' }}>
                         {editingId === record.id ? (
                           <>
-                            <IconButton size="small" color="primary" onClick={() => handleInlineSave(record)}>
+                            <IconButton size="small" color="primary" aria-label="Save inline changes" onClick={() => handleInlineSave(record)}>
                               <Save />
                             </IconButton>
-                            <IconButton size="small" color="error" onClick={handleInlineCancel}>
+                            <IconButton size="small" color="error" aria-label="Cancel inline changes" onClick={handleInlineCancel}>
                               <Cancel />
                             </IconButton>
                           </>
                         ) : (
                           <>
-                            <IconButton size="small" color="primary" onClick={() => handleInlineEditClick(record)} disabled={!canEdit()}>
+                            <IconButton size="small" color="primary" aria-label="Edit inline" onClick={() => handleInlineEditClick(record)} disabled={!canEdit()}>
                               <Edit />
                             </IconButton>
-                            <IconButton size="small" color="primary" onClick={() => handleEditDialogClick(record)}>
+                            <IconButton size="small" color="primary" aria-label="Open details" onClick={() => handleEditDialogClick(record)}>
                               <Info />
                             </IconButton>
-                            <IconButton size="small" color="error" onClick={() => handleDeleteClick(record)} disabled={!canDelete()}>
+                            <IconButton size="small" color="error" aria-label="Delete record" onClick={() => handleDeleteClick(record)} disabled={!canDelete()}>
                               <Delete />
                             </IconButton>
                           </>

@@ -89,7 +89,10 @@ def update_project(project_id: int, project_update: dict, db: Session = Depends(
         raise HTTPException(status_code=403, detail="Only admins can update projects")
     
     update_data = project_update if isinstance(project_update, dict) else project_update.model_dump(exclude_unset=True)
-    allowed_fields = {"name", "code", "description"}
+    allowed_fields = {
+        "name", "code", "description",
+        "builder_name", "builder_logo", "client_name", "client_logo", "project_class",
+    }
     update_data = {k: v for k, v in update_data.items() if k in allowed_fields}
     for field, value in update_data.items():
         setattr(project, field, value)

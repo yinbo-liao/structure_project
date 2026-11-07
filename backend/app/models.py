@@ -169,6 +169,13 @@ class Project(Base, TimestampMixin):
     name = Column(String(255), nullable=False)
     code = Column(String(50), unique=True, nullable=False)
     description = Column(Text)
+    # Project profile shown on the project management screen
+    builder_name = Column(String(255), nullable=True)
+    # Logos are stored inline as image data URLs so no file storage is required.
+    builder_logo = Column(Text, nullable=True)
+    client_name = Column(String(255), nullable=True)
+    client_logo = Column(Text, nullable=True)
+    project_class = Column(String(100), nullable=True)
     # project_type = Column(Enum(ProjectType), default=ProjectType.STRUCTURE, nullable=False)
     # Use String to avoid Enum validation issues between DB and SQLAlchemy
     project_type = Column(String(50), default="structure", nullable=False)

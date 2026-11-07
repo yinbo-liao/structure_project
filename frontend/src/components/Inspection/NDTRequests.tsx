@@ -1,8 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Container, Typography, Box, Paper, Table, TableHead, TableRow, TableCell, TableBody, Chip, Button, Grid, Dialog, DialogTitle, DialogContent, DialogActions, TextField, MenuItem, Snackbar, Alert, Checkbox } from '@mui/material';
+import { Container, Typography, Box, Paper, Chip, Button, TextField, MenuItem, Snackbar, Alert } from '@mui/material';
+import { DeleteNDTRequestDialog, NDTRequestFormDialog } from './NDTRequestDialogs';
+import { NDTDraft, NDTRequiredEntry, NDTRequestsTable } from './NDTRequestsTable';
 import { RequestQuote } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
+import { ErrorState, LoadingState } from '../Common/AsyncState';
 import ApiService from '../../services/api';
+import { downloadCsv } from '../../utils/csv';
+import { canonicalNdtMethod, findDuplicateRequestGroups, ndtRequestKey } from '../../utils/ndtRequests';
 import { NDTRequest, FinalInspection } from '../../types';
 
 const NDTRequests: React.FC = () => {
@@ -10,6 +15,7 @@ const NDTRequests: React.FC = () => {
   // Always Structure
   const [rows, setRows] = useState<NDTRequest[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<Partial<NDTRequest>>({ department: 'structure', contractor: 'GW', status: 'pending', requirement: 'full joint', weld_process: 'GTAW', inspection_category: 'type-I' });
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -25,13 +31,10 @@ const NDTRequests: React.FC = () => {
   const contractorOptions = useMemo(() => ['Merlion', 'Renu-ndt', 'Jasscan NDT', 'A start NDT', 'GW', 'TOM'], []);
   const methodOrder = ['RT','UT','PT','MPI','FT','PMI'];
   const [requiredMethods, setRequiredMethods] = useState<Set<string>>(new Set());
-  const [drafts, setDrafts] = useState<Record<string, { request_time?: string; rfi_no?: string }>>({});
-  const canonicalMethod = (m: string) => {
-    const x = (m || '').trim().toUpperCase();
-    if (x === 'MPI' || x === 'MPI') return 'MPI'; // Map MPI to MP for backend
-    if (x === 'PAUT') return 'PAUT';
-    return x;
-  };
+  const [drafts, setDrafts] = useState<Record<string, NDTDraft>>({});
+  const setDraft = (key: string, field: keyof NDTDraft, value: string) =>
+    setDrafts(prev => ({ ...prev, [key]: { ...prev[key], [field]: value } }));
+  const keyOf = (r: any) => ndtRequestKey(selectedProject?.id, r);
   const finalOptions = useMemo(() => finals.map(fi => ({
     id: fi.id,
     label: `${fi.line_no || '-'}-${fi.spool_no || '-'}-${fi.joint_no || '-'}`,
@@ -43,15 +46,23 @@ const NDTRequests: React.FC = () => {
   const load = async () => {
     if (!selectedProject) return;
     setLoading(true);
+    setLoadError(null);
     try {
       const results = await Promise.allSettled([
         ApiService.getStructureNDTRequests(selectedProject!.id),
         ApiService.getFinalInspections(selectedProject!.id),
         ApiService.getNDTRequirements(selectedProject!.id)
       ]);
+      if (results[0].status === 'rejected') {
+        const reason: any = results[0].reason;
+        setLoadError(
+          reason?.response?.data?.detail ||
+            reason?.message ||
+            'Failed to load NDT requests. Please try again.'
+        );
+      }
       if (results[0].status === 'fulfilled') {
         const fetched: any[] = Array.isArray(results[0].value) ? results[0].value as any[] : [];
-        const keyOf = (r: any) => `${selectedProject?.id || 0}-${r.system_no || ''}-${r.line_no || ''}-${r.spool_no || ''}-${r.joint_no || ''}-${canonicalMethod(r.ndt_type || '')}`;
         setRows(prev => {
           const map = new Map<string, any>();
           // prefer fetched over prev
@@ -72,7 +83,7 @@ const NDTRequests: React.FC = () => {
       if (results[2].status === 'fulfilled') {
         const reqs = results[2].value as any[];
         const set = new Set<string>();
-        (reqs || []).forEach((r: any) => { if (r.required && r.method) set.add(canonicalMethod(r.method)); });
+        (reqs || []).forEach((r: any) => { if (r.required && r.method) set.add(canonicalNdtMethod(r.method)); });
         setRequiredMethods(set);
       } else {
         setRequiredMethods(new Set());
@@ -86,66 +97,34 @@ const NDTRequests: React.FC = () => {
 
   // Single source of truth: load() handles finals fetching with error tolerance
 
-  const existingKeys = useMemo(() => {
-    const s = new Set<string>();
-    rows.forEach(r => {
-      const key = `${selectedProject?.id || 0}-${r.system_no || ''}-${r.line_no || ''}-${r.spool_no || ''}-${r.joint_no || ''}-${canonicalMethod(r.ndt_type || '')}`;
-      s.add(key);
-    });
-    return s;
-  }, [rows, selectedProject]);
+  const existingKeys = useMemo(() => new Set(rows.map(keyOf)), [rows, selectedProject]);
 
   const existingMap = useMemo(() => {
     const m = new Map<string, any>();
-    rows.forEach(r => {
-      const key = `${selectedProject?.id || 0}-${r.system_no || ''}-${r.line_no || ''}-${r.spool_no || ''}-${r.joint_no || ''}-${canonicalMethod(r.ndt_type || '')}`;
-      m.set(key, r);
-    });
+    rows.forEach(r => m.set(keyOf(r), r));
     return m;
   }, [rows, selectedProject]);
 
-  const duplicateGroups = useMemo(() => {
-    const groups = new Map<string, NDTRequest[]>();
-    rows.forEach(r => {
-      const key = `${selectedProject?.id || 0}-${r.system_no || ''}-${r.line_no || ''}-${r.spool_no || ''}-${r.joint_no || ''}-${canonicalMethod(r.ndt_type || '')}`;
-      const list = groups.get(key) || [];
-      list.push(r);
-      groups.set(key, list);
-    });
-    const out: { key: string; ids: number[]; keepId: number }[] = [];
-    const score = (x: NDTRequest) => {
-      let sc = 0;
-      if (x.request_time) sc += 2;
-      if ((x as any).ndt_report_no) sc += 2;
-      if ((x as any).ndt_result) sc += 1;
-      if (x.created_at) sc += 1;
-      return sc;
-    };
-    groups.forEach((list, key) => {
-      if (list.length > 1) {
-        let best = list[0];
-        list.forEach(item => { if (score(item) > score(best)) best = item; });
-        out.push({ key, ids: list.map(x => x.id), keepId: best.id });
-      }
-    });
-    return out;
-  }, [rows, selectedProject]);
+  const duplicateGroups = useMemo(
+    () => findDuplicateRequestGroups(rows as any[], selectedProject?.id),
+    [rows, selectedProject]
+  );
 
   const existingByFinalMethod = useMemo(() => {
     const m = new Map<string, any>();
     rows.forEach(r => {
-      const k = `${(r as any).final_id || 0}-${canonicalMethod(r.ndt_type || '')}`;
+      const k = `${(r as any).final_id || 0}-${canonicalNdtMethod(r.ndt_type || '')}`;
       if (!m.has(k)) m.set(k, r);
     });
     return m;
   }, [rows]);
 
   const requiredFromFinals = useMemo(() => {
-    const out: { key: string; final: FinalInspection; method: string; exists: boolean }[] = [];
+    const out: NDTRequiredEntry[] = [];
     finals.forEach(fi => {
       const methods = (fi.ndt_type || '')
         .split(',')
-        .map(s => canonicalMethod(s))
+        .map(s => canonicalNdtMethod(s))
         .filter(Boolean)
         .filter(m => m !== 'NA');
       const allow = requiredMethods.size ? methods.filter(m => requiredMethods.has(m)) : methods;
@@ -162,7 +141,7 @@ const NDTRequests: React.FC = () => {
   const methodOptions = useMemo(() => {
     const set = new Set<string>();
     requiredFromFinals.forEach(e => set.add(e.method));
-    rows.forEach(r => { if (r.ndt_type) set.add(canonicalMethod(r.ndt_type)); });
+    rows.forEach(r => { if (r.ndt_type) set.add(canonicalNdtMethod(r.ndt_type)); });
     const opts = Array.from(set);
     opts.sort((a,b) => methodOrder.indexOf(a) - methodOrder.indexOf(b));
     return ['All', ...opts];
@@ -205,20 +184,27 @@ const NDTRequests: React.FC = () => {
           'RFI No'
         ];
     const csvRows = filteredRequired.map(e => {
+      const existing = existingMap.get(e.key);
       const status = e.exists ? 'RFI Raised' : 'pending';
-      const reqDate = e.exists ? (existingMap.get(e.key)?.request_time ? new Date(existingMap.get(e.key).request_time).toLocaleDateString() : '') : (selectedKeys.has(e.key) ? (drafts[e.key]?.request_time || '') : '');
-      const rfiNo = e.exists ? (existingMap.get(e.key)?.ndt_report_no || '') : (selectedKeys.has(e.key) ? (drafts[e.key]?.rfi_no || '') : '');
+      const reqDate = e.exists
+        ? (existing?.request_time ? new Date(existing.request_time).toLocaleDateString() : '')
+        : (selectedKeys.has(e.key) ? (drafts[e.key]?.request_time || '') : '');
+      const rfiNo = e.exists
+        ? (existing?.ndt_report_no || '')
+        : (selectedKeys.has(e.key) ? (drafts[e.key]?.rfi_no || '') : '');
+      const final = e.final as any;
       return [
         bulk.contractor || '',
         bulk.department || '',
-        e.final.block_no || '',
-
-        e.final.joint_no || '',
-        e.final.weld_type || '',
-        e.final.inspection_category || 'type-I',
-        e.final.welder_no || '',
-        (e.final as any).pipe_dia || (e.final as any).size || '',
-        e.final.weld_length != null ? String(e.final.weld_length) : '',
+        final.draw_no || final.system_no || '',
+        final.structure_category || final.line_no || '',
+        final.page_no || final.spool_no || '',
+        final.joint_no || '',
+        final.weld_type || '',
+        final.inspection_category || 'type-I',
+        final.welder_no || '',
+        final.pipe_dia || final.size || '',
+        final.weld_length != null ? String(final.weld_length) : '',
         bulk.weld_process || 'GTAW',
         bulk.requirement || '',
         e.method || '',
@@ -227,31 +213,22 @@ const NDTRequests: React.FC = () => {
         rfiNo
       ];
     });
-    const escape = (v: string) => {
-      const s = String(v ?? '');
-      return '"' + s.replace(/\"/g, '""') + '"';
-    };
-    const csv = [headers.map(escape).join(','), ...csvRows.map(r => r.map(escape).join(','))].join('\r\n');
-    const blob = new Blob(["\ufeff" + csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ndt_requests_${selectedProject?.code || 'project'}_${new Date().toISOString().slice(0,10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadCsv(
+      `ndt_requests_${selectedProject?.code || 'project'}_${new Date().toISOString().slice(0,10)}.csv`,
+      headers,
+      csvRows
+    );
   };
 
   const requestsViewRows = useMemo(() => {
-    const base = methodFilter === 'All' ? rows : rows.filter(r => canonicalMethod(r.ndt_type || '') === methodFilter);
+    const base = methodFilter === 'All' ? rows : rows.filter(r => canonicalNdtMethod(r.ndt_type || '') === methodFilter);
     const idx = (m: string) => {
       const i = methodOrder.indexOf(m);
       return i === -1 ? Number.MAX_SAFE_INTEGER : i;
     };
     return [...base].sort((a,b) => {
-      const ai = idx(canonicalMethod(a.ndt_type || ''));
-      const bi = idx(canonicalMethod(b.ndt_type || ''));
+      const ai = idx(canonicalNdtMethod(a.ndt_type || ''));
+      const bi = idx(canonicalNdtMethod(b.ndt_type || ''));
       if (ai !== bi) return ai - bi;
       const aj = `${a.block_no || ''}-${a.joint_no || ''}`;
       const bj = `${b.block_no || ''}-${b.joint_no || ''}`;
@@ -624,7 +601,7 @@ const NDTRequests: React.FC = () => {
                 <Typography variant="h4" component="h1" gutterBottom>
                   Structure NDT Requests
                 </Typography>
-                <Typography variant="subtitle1" color="textSecondary">
+                <Typography variant="subtitle1" component="p" color="textSecondary">
                   {selectedProject.name} ({selectedProject.code})
                 </Typography>
               </Box>
@@ -634,6 +611,9 @@ const NDTRequests: React.FC = () => {
               {canEdit() && <Button variant="contained" onClick={() => setOpen(true)} sx={{ mr: 1 }}>New Request</Button>}
             </Box>
           </Box>
+
+          {loadError && <ErrorState message={loadError} onRetry={load} />}
+          {loading && rows.length === 0 && <LoadingState label="Loading NDT requests…" />}
 
           <Paper sx={{ mb: 3, boxShadow: 2 }}>
             <Box sx={{ px: 3, py: 2, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', borderBottom: '1px solid', borderBottomColor: 'grey.200' }}>
@@ -672,221 +652,38 @@ const NDTRequests: React.FC = () => {
               </Box>
             </Box>
             <Box sx={{ width: '100%', overflowX: 'auto', p: 1 }}>
-            <Table size="medium" sx={{ minWidth: 1600 }}>
-              <TableHead>
-                <TableRow>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 8px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 60 }}><strong>Select</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 140, minWidth: 140 }}><strong>Block no</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 140, minWidth: 140 }}><strong>Drawing No</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 160, minWidth: 160 }}><strong>NDT Contractor</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 120, minWidth: 120 }}><strong>contractor</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 140, minWidth: 140 }}><strong>Structure Category</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 140, minWidth: 140 }}><strong>Joint No</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 140, minWidth: 140 }}><strong>Weld Type</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 160, minWidth: 160 }}><strong>Inspection Category</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 140, minWidth: 140 }}><strong>Welder No</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 140, minWidth: 140 }}><strong>Weld Length</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 160, minWidth: 160 }}><strong>Requirement</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 140, minWidth: 140 }}><strong>NDT Method</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 180, minWidth: 180 }}><strong>Request Status</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 180, minWidth: 180 }}><strong>Request Date</strong></TableCell>
-                  <TableCell sx={{ fontWeight: 600, backgroundColor: 'grey.100', fontSize: '0.875rem', padding: '16px 16px', borderBottom: '2px solid', borderBottomColor: 'primary.main', width: 160, minWidth: 160 }}><strong>RFI No</strong></TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {filteredRequired.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={17} align="center" sx={{ padding: '24px 16px' }}>
-                      <Typography variant="body2" color="text.secondary">
-                        No required NDT methods from final inspections
-                      </Typography>
-                    </TableCell>
-                  </TableRow>
-                ) : filteredRequired.map((e) => {
-                    const req = existingMap.get(e.key);
-                    return (
-                  <TableRow 
-                    key={e.key}
-                    sx={{ 
-                      '&:hover': {
-                        backgroundColor: 'action.hover'
-                      }
-                    }}
-                  >
-                    <TableCell sx={{ padding: '12px 8px' }}>
-                      <Checkbox 
-                        checked={selectedKeys.has(e.key)} 
-                        onChange={() => toggleSelected(e.key)} 
-                        disabled={e.exists || !canEdit()}
-                        size="small"
-                      />
-                    </TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{e.final.block_no || '-'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{(req as any)?.draw_no || (e.final as any).draw_no || '-'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{bulk.contractor || '-'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{(req as any)?.draw_no || (e.final as any).draw_no || e.final.system_no || '-'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{(req as any)?.structure_category || (e.final as any).structure_category || e.final.line_no || '-'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{(req as any)?.joint_no || (e.final as any).joint_no || '-'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{e.final.weld_type || '-'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{e.final.inspection_category || 'type-I'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{e.final.welder_no || '-'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{e.final.weld_length || '-'}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{bulk.requirement}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px', fontSize: '0.875rem' }}>{e.method}</TableCell>
-                    <TableCell sx={{ padding: '12px 16px' }}>
-                      <TextField
-                        select
-                        size="small"
-                        value={e.exists ? 'RFI Raised' : 'pending'}
-                        onChange={(ev) => {
-                          const val = String(ev.target.value);
-                          if (val === 'RFI Raised' && !e.exists) {
-                            createFromFinal(e);
-                          }
-                        }}
-                        disabled={!(selectedKeys.has(e.key) && !e.exists && drafts[e.key]?.request_time && drafts[e.key]?.rfi_no)}
-                        sx={{ minWidth: 140 }}
-                      >
-                        <MenuItem value="pending">pending</MenuItem>
-                        <MenuItem value="RFI Raised">RFI Raised</MenuItem>
-                      </TextField>
-                    </TableCell>
-                    <TableCell sx={{ padding: '12px 16px' }}>
-                      {e.exists ? (
-                        existingMap.get(e.key)?.request_time ? new Date(existingMap.get(e.key).request_time).toLocaleDateString() : '-'
-                      ) : selectedKeys.has(e.key) ? (
-                        <TextField
-                          size="small"
-                          type="date"
-                          value={drafts[e.key]?.request_time || ''}
-                          onChange={(ev) => setDrafts(prev => ({ ...prev, [e.key]: { ...prev[e.key], request_time: ev.target.value } }))}
-                          sx={{ minWidth: 160 }}
-                        />
-                      ) : (
-                        '-'
-                      )}
-                    </TableCell>
-                    <TableCell sx={{ padding: '12px 16px' }}>
-                      {e.exists ? (
-                        existingMap.get(e.key)?.ndt_report_no || '-'
-                      ) : selectedKeys.has(e.key) ? (
-                        <TextField
-                          size="small"
-                          placeholder="Enter RFI No"
-                          value={drafts[e.key]?.rfi_no || ''}
-                          onChange={(ev) => setDrafts(prev => ({ ...prev, [e.key]: { ...prev[e.key], rfi_no: ev.target.value } }))}
-                          sx={{ minWidth: 140 }}
-                        />
-                      ) : (
-                        '-'
-                      )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })
-            }
-              </TableBody>
-            </Table>
+              <NDTRequestsTable
+                rows={filteredRequired}
+                existingMap={existingMap}
+                selectedKeys={selectedKeys}
+                drafts={drafts}
+                bulk={bulk}
+                canEdit={canEdit}
+                onToggleSelected={toggleSelected}
+                onCreateFromFinal={createFromFinal}
+                onDraftChange={setDraft}
+              />
             </Box>
           </Paper>
 
           
 
-          <Dialog open={open} onClose={() => setOpen(false)} maxWidth="md" fullWidth>
-            <DialogTitle>{editingId ? 'Edit' : 'New'} Structure NDT Request</DialogTitle>
-            <DialogContent>
-              <Grid container spacing={2} sx={{ mt: 1 }}>
-                <Grid item xs={12} sm={6}><TextField select fullWidth label="Joint (Final Accepted)" value={form.final_id as any || ''} onChange={e => {
-                  const id = Number(e.target.value);
-                  const opt = finalOptions.find(o => o.id === id);
-                  if (!opt) return;
-                  const fi = opt.fi;
-                  setForm({
-                    ...form,
-                    final_id: id,
-                    system_no: fi.system_no,
-                    line_no: fi.line_no,
-                    spool_no: fi.spool_no,
-                    joint_no: fi.joint_no,
-                    weld_type: fi.weld_type,
-                    welder_no: fi.welder_no,
-                    weld_size: fi.weld_length,
-                    pipe_dia: (fi as any).pipe_dia,
-                    inspection_category: fi.inspection_category || 'type-I'  // Auto-populate inspection category
-                  });
-                }}>
-                  {finalOptions.map(o => (
-                    <MenuItem key={o.id} value={o.id}>{o.label}</MenuItem>
-                  ))}
-                </TextField></Grid>
-                <Grid item xs={12} sm={6}>
-                  <TextField
-                    select
-                    fullWidth
-                    label="NDT-Contractor"
-                    value={form.contractor || ''}
-                    onChange={e => setForm({ ...form, contractor: e.target.value })}
-                  >
-                    {contractorOptions.map(v => (<MenuItem key={v} value={v}>{v}</MenuItem>))}
-                  </TextField>
-                </Grid>
-                <Grid item xs={12} sm={6}><TextField fullWidth label="Department" value={form.department || ''} onChange={e => setForm({ ...form, department: e.target.value })} /></Grid>
-                <Grid item xs={12} sm={6}><TextField select fullWidth label="Requirement" value={form.requirement || 'full joint'} onChange={e => setForm({ ...form, requirement: e.target.value })}>
-                  {['full joint','partial'].map(v => (<MenuItem key={v} value={v}>{v}</MenuItem>))}
-                </TextField></Grid>
-                <Grid item xs={12} sm={6}><TextField select fullWidth label="NDT Type" value={form.ndt_type || 'UT'} onChange={e => setForm({ ...form, ndt_type: e.target.value })}>
-                  {['RT','UT','PT','MP','FT','PMI'].map(m => (<MenuItem key={m} value={m}>{m}</MenuItem>))}
-                </TextField></Grid>
-                <Grid item xs={12} sm={6}><TextField fullWidth label="Report No" value={form.ndt_report_no || ''} onChange={e => setForm({ ...form, ndt_report_no: e.target.value })} /></Grid>
-                <Grid item xs={12} sm={6}><TextField select fullWidth label="Result" value={form.ndt_result || ''} onChange={e => setForm({ ...form, ndt_result: e.target.value })}>
-                  {['accepted','rejected'].map(v => (<MenuItem key={v} value={v}>{v}</MenuItem>))}
-                </TextField></Grid>
-                <Grid item xs={12} sm={6}><TextField select fullWidth label="Weld Process" value={form.weld_process || 'GTAW'} onChange={e => setForm({ ...form, weld_process: e.target.value })}>
-                  {['GTAW','SMAW','FCAW'].map(v => (<MenuItem key={v} value={v}>{v}</MenuItem>))}
-                </TextField></Grid>
-                <Grid item xs={12} sm={6}><TextField fullWidth type="datetime-local" label="Request Time" value={form.request_time as any || ''} onChange={e => setForm({ ...form, request_time: e.target.value })} InputLabelProps={{ shrink: true }} /></Grid>
-                <Grid item xs={12} sm={6}><TextField fullWidth type="datetime-local" label="Test Time" value={form.test_time as any || ''} onChange={e => setForm({ ...form, test_time: e.target.value })} InputLabelProps={{ shrink: true }} /></Grid>
-                <Grid item xs={12} sm={6}><TextField fullWidth label="Drawing No" value={form.system_no || ''} onChange={e => setForm({ ...form, system_no: e.target.value })} /></Grid>
-                <Grid item xs={12} sm={6}><TextField fullWidth label="Structure Category" value={form.line_no || ''} onChange={e => setForm({ ...form, line_no: e.target.value })} /></Grid>
-                <Grid item xs={12} sm={6}><TextField fullWidth label="Page No" value={form.spool_no || ''} onChange={e => setForm({ ...form, spool_no: e.target.value })} /></Grid>
-                <Grid item xs={12} sm={6}><TextField fullWidth label="Joint No" value={form.joint_no || ''} onChange={e => setForm({ ...form, joint_no: e.target.value })} /></Grid>
-                <Grid item xs={12} sm={6}>
-                  <TextField
-                    select
-                    fullWidth
-                    label="Inspection Category"
-                    value={form.inspection_category || 'type-I'}
-                    onChange={e => setForm({ ...form, inspection_category: e.target.value as NDTRequest['inspection_category'] })}
-                  >
-                    <MenuItem value="type-I">Type I</MenuItem>
-                    <MenuItem value="type-II">Type II</MenuItem>
-                    <MenuItem value="type-III">Type III</MenuItem>
-                    <MenuItem value="type-IV">Special</MenuItem>
-                  </TextField>
-                </Grid>
-                <Grid item xs={12}><TextField fullWidth label="Detail" value={form.detail_description || ''} onChange={e => setForm({ ...form, detail_description: e.target.value })} multiline rows={3} /></Grid>
-              </Grid>
-            </DialogContent>
-            <DialogActions>
-              <Button onClick={() => setOpen(false)}>Cancel</Button>
-              <Button onClick={submit} variant="contained">{editingId ? 'Save' : 'Create'}</Button>
-            </DialogActions>
-          </Dialog>
-          <Dialog open={deleteOpen} onClose={cancelDelete} maxWidth="sm" fullWidth>
-            <DialogTitle>Delete NDT Request</DialogTitle>
-            <DialogContent>
-              <Typography>
-                Confirm deletion for joint: {(deleteRow?.line_no || '-') + '-' + (deleteRow?.spool_no || '-') + '-' + (deleteRow?.joint_no || '-')}
-              </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                Contractor: {deleteRow?.contractor || '-'} • Requirement: {deleteRow?.requirement || '-'}
-              </Typography>
-            </DialogContent>
-            <DialogActions>
-              <Button onClick={cancelDelete}>Cancel</Button>
-              <Button onClick={confirmDelete} color="error" variant="contained">Delete</Button>
-            </DialogActions>
-          </Dialog>
+          <NDTRequestFormDialog
+            open={open}
+            editing={editingId !== null}
+            form={form}
+            finalOptions={finalOptions}
+            contractorOptions={contractorOptions}
+            onChange={setForm}
+            onCancel={() => setOpen(false)}
+            onSubmit={submit}
+          />
+          <DeleteNDTRequestDialog
+            open={deleteOpen}
+            row={deleteRow}
+            onCancel={cancelDelete}
+            onConfirm={confirmDelete}
+          />
 
           <Snackbar open={snackOpen} autoHideDuration={3000} onClose={() => setSnackOpen(false)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
             <Alert onClose={() => setSnackOpen(false)} severity={snackSeverity} sx={{ width: '100%' }}>

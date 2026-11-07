@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { 
   Container, Typography, Box, Paper, Button, Table, TableHead, TableRow, TableCell, TableBody, 
-  Dialog, DialogTitle, DialogContent, DialogActions, Grid, TextField, Chip, MenuItem, 
-  IconButton, Alert, Snackbar, CircularProgress
+  Dialog, DialogTitle, DialogContent, DialogActions, Grid, TextField, Chip, MenuItem,
+  IconButton, Alert, Snackbar, CircularProgress, Avatar, Tooltip
 } from '@mui/material';
-import { AccountTree, Add, Edit, Delete, Refresh } from '@mui/icons-material';
+import { AccountTree, Add, Edit, Delete, Refresh, AddPhotoAlternate, Close } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 
@@ -14,7 +14,40 @@ interface Project {
   code: string;
   description?: string;
   project_type: 'pipe' | 'structure';
+  builder_name?: string | null;
+  /** Image data URL (data:image/...) shown beside the builder name. */
+  builder_logo?: string | null;
+  client_name?: string | null;
+  client_logo?: string | null;
+  project_class?: string | null;
 }
+
+interface ProjectForm {
+  id?: number;
+  name: string;
+  code: string;
+  description: string;
+  project_type: 'pipe' | 'structure';
+  builder_name: string;
+  builder_logo: string;
+  client_name: string;
+  client_logo: string;
+  project_class: string;
+}
+
+const EMPTY_FORM: ProjectForm = {
+  name: '',
+  code: '',
+  description: '',
+  project_type: 'structure',
+  builder_name: '',
+  builder_logo: '',
+  client_name: '',
+  client_logo: '',
+  project_class: '',
+};
+
+const MAX_LOGO_BYTES = 1.5 * 1024 * 1024;
 
 const ProjectManagement: React.FC = () => {
   const { user } = useAuth();
@@ -22,18 +55,7 @@ const ProjectManagement: React.FC = () => {
   const [openDialog, setOpenDialog] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [form, setForm] = useState<{ 
-    id?: number; 
-    name: string; 
-    code: string; 
-    description: string; 
-    project_type: 'pipe' | 'structure' 
-  }>({ 
-    name: '', 
-    code: '', 
-    description: '', 
-    project_type: 'structure' 
-  });
+  const [form, setForm] = useState<ProjectForm>(EMPTY_FORM);
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
   const [snackbar, setSnackbar] = useState<{
     open: boolean;
@@ -71,12 +93,7 @@ const ProjectManagement: React.FC = () => {
   };
 
   const handleOpenCreate = () => {
-    setForm({ 
-      name: '', 
-      code: '', 
-      description: '', 
-      project_type: 'structure' 
-    });
+    setForm(EMPTY_FORM);
     setOpenDialog(true);
   };
 
@@ -86,9 +103,30 @@ const ProjectManagement: React.FC = () => {
       name: project.name,
       code: project.code,
       description: project.description || '',
-      project_type: project.project_type
+      project_type: project.project_type,
+      builder_name: project.builder_name || '',
+      builder_logo: project.builder_logo || '',
+      client_name: project.client_name || '',
+      client_logo: project.client_logo || '',
+      project_class: project.project_class || '',
     });
     setOpenDialog(true);
+  };
+
+  const readLogo = (file: File | null, onDone: (dataUrl: string) => void) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showSnackbar('Logo must be an image file', 'error');
+      return;
+    }
+    if (file.size > MAX_LOGO_BYTES) {
+      showSnackbar('Logo must be smaller than 1.5 MB', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => onDone(String(reader.result || ''));
+    reader.onerror = () => showSnackbar('Could not read the selected image', 'error');
+    reader.readAsDataURL(file);
   };
 
   const handleOpenDelete = (project: Project) => {
@@ -103,13 +141,21 @@ const ProjectManagement: React.FC = () => {
     }
 
     try {
+      const profile = {
+        builder_name: form.builder_name.trim() || null,
+        builder_logo: form.builder_logo || null,
+        client_name: form.client_name.trim() || null,
+        client_logo: form.client_logo || null,
+        project_class: form.project_class.trim() || null,
+      };
+
       if (form.id) {
-        // Update existing project - only allowed fields: name, code, description
+        // project_type is not allowed for updates per backend validation
         await ApiService.updateProject(form.id, {
           name: form.name,
           code: form.code,
-          description: form.description
-          // Note: project_type is not allowed for updates per backend validation
+          description: form.description,
+          ...profile,
         });
         showSnackbar('Project updated successfully', 'success');
       } else {
@@ -118,13 +164,14 @@ const ProjectManagement: React.FC = () => {
           name: form.name,
           code: form.code,
           description: form.description,
-          project_type: form.project_type
+          project_type: form.project_type,
+          ...profile,
         });
         showSnackbar('Project created successfully', 'success');
       }
-      
+
       setOpenDialog(false);
-      setForm({ name: '', code: '', description: '', project_type: 'structure' });
+      setForm(EMPTY_FORM);
       await load();
     } catch (error: any) {
       const errorMessage = error.response?.data?.detail || error.message || 'Operation failed';
@@ -146,6 +193,13 @@ const ProjectManagement: React.FC = () => {
       showSnackbar(`Failed to delete project: ${errorMessage}`, 'error');
     }
   };
+
+  const renderParty = (name?: string | null, logo?: string | null) => (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+      {logo ? <Avatar src={logo} alt="" sx={{ width: 28, height: 28 }} /> : null}
+      <Typography variant="body2">{name || '-'}</Typography>
+    </Box>
+  );
 
   if (!user || user.role !== 'admin') {
     return (
@@ -218,13 +272,16 @@ const ProjectManagement: React.FC = () => {
               <TableCell><strong>Code</strong></TableCell>
               <TableCell><strong>Description</strong></TableCell>
               <TableCell><strong>Type</strong></TableCell>
+              <TableCell><strong>Builder</strong></TableCell>
+              <TableCell><strong>Client</strong></TableCell>
+              <TableCell><strong>Class</strong></TableCell>
               <TableCell><strong>Actions</strong></TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
             {projects.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} align="center" sx={{ py: 3 }}>
+                <TableCell colSpan={8} align="center" sx={{ py: 3 }}>
                   <Typography color="textSecondary">
                     No projects found. Create your first project.
                   </Typography>
@@ -238,11 +295,14 @@ const ProjectManagement: React.FC = () => {
                   <TableCell>{project.description || '-'}</TableCell>
                   <TableCell>
                     <Chip 
-                      label={project.project_type === 'pipe' ? 'Pipe Fabrication' : 'Structure Fabrication'} 
-                      color={project.project_type === 'pipe' ? 'primary' : 'secondary'} 
-                      size="small" 
+                      label={project.project_type === 'pipe' ? 'Pipe Fabrication' : 'Structure Fabrication'}
+                      color={project.project_type === 'pipe' ? 'primary' : 'secondary'}
+                      size="small"
                     />
                   </TableCell>
+                  <TableCell>{renderParty(project.builder_name, project.builder_logo)}</TableCell>
+                  <TableCell>{renderParty(project.client_name, project.client_logo)}</TableCell>
+                  <TableCell>{project.project_class || '-'}</TableCell>
                   <TableCell>
                     <Box sx={{ display: 'flex', gap: 1 }}>
                       <IconButton 
@@ -316,6 +376,87 @@ const ProjectManagement: React.FC = () => {
                 <MenuItem value="pipe">Pipe Fabrication</MenuItem>
                 <MenuItem value="structure">Structure Fabrication</MenuItem>
               </TextField>
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                label="Builder Name"
+                value={form.builder_name}
+                onChange={e => setForm({ ...form, builder_name: e.target.value })}
+                fullWidth
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minHeight: 56 }}>
+                <Avatar src={form.builder_logo || undefined} alt="" sx={{ width: 40, height: 40 }} />
+                <Button component="label" variant="outlined" size="small" startIcon={<AddPhotoAlternate />}>
+                  {form.builder_logo ? 'Change builder logo' : 'Upload builder logo'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={e => {
+                      readLogo(e.target.files?.[0] || null, dataUrl => setForm(prev => ({ ...prev, builder_logo: dataUrl })));
+                      e.target.value = '';
+                    }}
+                  />
+                </Button>
+                {form.builder_logo && (
+                  <Tooltip title="Remove logo">
+                    <IconButton
+                      size="small"
+                      aria-label="Remove builder logo"
+                      onClick={() => setForm(prev => ({ ...prev, builder_logo: '' }))}
+                    >
+                      <Close fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                )}
+              </Box>
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                label="Client Name"
+                value={form.client_name}
+                onChange={e => setForm({ ...form, client_name: e.target.value })}
+                fullWidth
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minHeight: 56 }}>
+                <Avatar src={form.client_logo || undefined} alt="" sx={{ width: 40, height: 40 }} />
+                <Button component="label" variant="outlined" size="small" startIcon={<AddPhotoAlternate />}>
+                  {form.client_logo ? 'Change client logo' : 'Upload client logo'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={e => {
+                      readLogo(e.target.files?.[0] || null, dataUrl => setForm(prev => ({ ...prev, client_logo: dataUrl })));
+                      e.target.value = '';
+                    }}
+                  />
+                </Button>
+                {form.client_logo && (
+                  <Tooltip title="Remove logo">
+                    <IconButton
+                      size="small"
+                      aria-label="Remove client logo"
+                      onClick={() => setForm(prev => ({ ...prev, client_logo: '' }))}
+                    >
+                      <Close fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                )}
+              </Box>
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                label="Class"
+                value={form.project_class}
+                onChange={e => setForm({ ...form, project_class: e.target.value })}
+                fullWidth
+                placeholder="e.g. Class 1"
+              />
             </Grid>
             <Grid item xs={12}>
               <Typography variant="caption" color="textSecondary">

@@ -180,24 +180,40 @@ so frontend tests run in CI.
 model); the login window is fixed at 5/min rather than env-configured; Jest and
 the Docker image build remain unrun locally.
 
-## 9. Phase 3 execution log (in progress, 2026-11-06)
+## 9. Phase 3 execution log (2026-11-06 → 2026-11-07)
 
 | Task | Change | Verification |
 |---|---|---|
-| 3.1 | Started with the smallest screen: `MaterialRegister` now delegates loading/error/data to a shared hook and renders shared states. `StructureFitUpInspection` (1430 lines), `NDTStatus` (1592), `StructureFinalInspection` (1135), and `NDTRequests` (902) still carry their own state; the 600-line target is **not met yet**. | `MaterialRegister.test.tsx` passes; typecheck clean. |
+| 3.1 | `MaterialRegister`, `WPSRegister`, `WelderRegister`, and `masterjointlist` now delegate loading/data/error to `useAsyncData` and render the shared states. `NDTStatus`, `StructureFitUpInspection`, `StructureFinalInspection`, and `NDTRequests` keep their own loaders (each merges several endpoints and tolerates partial failure) but render `ErrorState`/`LoadingState` instead of ad-hoc alerts and spinners; `NDTRequests` previously swallowed a failed request-list call and now shows the error with retry. | `MaterialRegister`, `WPSRegister`, `WelderRegister`, `NDTStatus`, `StructureFitUpInspection` tests pass; new `NDTRequests.test.tsx` (5 tests) covers the error, retry, row-render, no-project, and axe paths; typecheck clean. |
 | 3.2 | New `src/components/Common/AsyncState.tsx`: `LoadingState` (role=status), `EmptyState`, `ErrorState` (role=alert + retry), `ForbiddenState`, `ReadOnlyBanner`. `MaterialRegister` uses the empty/error/read-only states and now surfaces failed loads instead of only `console.error`. | `AsyncState.test.tsx` (7 tests) incl. an axe pass. |
 | 3.3 | New `src/hooks/useAsyncData.ts`: typed loader + dependency list, `enabled`, `reload`, stale-response and abort protection, API `detail` extraction. One screen migrated. | `useAsyncData.test.tsx` (5 tests: load, API error detail, disabled→enabled, reload, stale response). |
-| 3.4 | `jest-axe` + `@types/jest-axe` added, `src/setupTests.ts` loads `@testing-library/jest-dom` globally. Login gained an axe test, which found a real heading-order bug (`h5`→`h1`, subtitle no longer an `h6`); fixed. | `Login.test.tsx` 3 tests pass, including axe. |
-| 3.5 | Playwright E2E not started. | — |
+| 3.4 | `jest-axe` + `@types/jest-axe` added, `src/setupTests.ts` loads `@testing-library/jest-dom` globally. Login gained an axe test, which found a real heading-order bug (`h5`→`h1`, subtitle no longer an `h6`); fixed. `NDTRequests` got the same treatment — its project subtitle rendered as an `h6` directly under the `h1`; now `component="p"`. | `Login.test.tsx` 3 tests and `NDTRequests.test.tsx` 5 tests pass, both including axe. |
+| 3.5 | Playwright set up (`frontend/playwright.config.ts`, `frontend/e2e/`): `login.spec.ts` covers the unauthenticated form, empty-submit validation, and a rejected credential against the real API; `inspection-flow.spec.ts` walks login → project → material → fit-up → final → NDT requests/status and a reload-persistence check. The authenticated specs are skipped unless `E2E_EMAIL`/`E2E_PASSWORD` are set, because they need a seeded stack. npm scripts `e2e` / `e2e:install` added; `!frontend/e2e/**/*.spec.ts` un-ignored in `.gitignore`. | `npx playwright test --list` finds 5 tests; `e2e/login.spec.ts` **3/3 pass** in Chromium against the running dev stack (frontend :5000 + backend :8000). The authenticated flow was not executed: the dev database's accounts have unknown passwords, so `E2E_EMAIL`/`E2E_PASSWORD` were not available and the spec skipped as designed. Needs a seeded stack/CI fixture. |
+| 3.6 | New `src/utils/csv.ts` (`escapeCsvCell`, `buildCsv`, `downloadCsv`); `NDTRequests`, `NDTStatus`, `StructureFitUpInspection`, and `StructureFinalInspection` all use it. This fixed three real export bugs: `NDTStatus` and `StructureFinalInspection` joined unquoted fields (a comma in remarks shifted every later column), and `NDTRequests` declared 17 headers but emitted 15 cells, so Drawing No/Structure Category/Page No were silently dropped. | `src/utils/csv.test.ts` (3 tests: quoting, comma/newline containment, CRLF); component suites above still pass. |
+| 3.7 | New `src/utils/ndtRequests.ts`: `canonicalNdtMethod`, `ndtRequestKey`, and `findDuplicateRequestGroups` replace the same key expression that was copy-pasted in four places and the inline duplicate scan in `NDTRequests`. | `src/utils/ndtRequests.test.ts` (4 tests: casing, key identity, grouping, keep-the-most-complete record); `NDTRequests.test.tsx` 5/5. |
 
 **Local verification note:** jest now runs on this machine through
 `npx -y node@18.20.4 node_modules/react-scripts/bin/react-scripts.js test
 --watchAll=false`, so frontend checks no longer depend on CI alone. Each file
 still pays a large cold transform cost (~3 min locally for the first run).
 
-**Remaining Phase 3 work:** migrate the four large screens to `useAsyncData` +
-`AsyncState`, split the 900–1600-line screens into presentational components,
-add axe checks to the remaining key screens, and stand up Playwright flows.
+| 3.8 | `NDTRequests` split into three files: the screen keeps data loading, bulk-create, duplicate cleanup and CSV export; `NDTRequestDialogs.tsx` holds the create/edit and delete dialogs; `NDTRequestsTable.tsx` holds the required-method table plus its shared `NDTRequiredEntry` / `NDTDraft` types. The extracted table also fixes the empty-state `colSpan` (17 → 16, matching the real column count) and labels each row checkbox for screen readers. `NDTStatus`'s reject-rate block moved to `NDTRejectRateSummary.tsx` (presentational, renders nothing when no method has figures). | `npx tsc --noEmit` clean; `NDTRequests.test.tsx` (5 tests, incl. axe) still passes against the split. |
+| 3.9 | Axe coverage extended to `StructureFitUpInspection`, `StructureFinalInspection` (new 3-test suite), and `NDTStatus`. The heading-order rule caught real semantics bugs in all three: page titles rendered as `h4`/`h6` elements and section headings as `h6` directly under them. Titles now render `h1`, section headings `h2` (`component` prop), so the visual scale is unchanged but the outline is sequential. | New axe tests in `NDTStatus.test.tsx` and `StructureFitUpInspection.test.tsx`, plus `StructureFinalInspection.test.tsx` (render, failed-load + retry, axe). |
+
+**Screen sizes after this pass:** `NDTRequests` 883 → 699, with
+`NDTRequestDialogs.tsx` 188 and `NDTRequestsTable.tsx` 180 alongside it;
+`NDTStatus` 1580 → 1535 with `NDTRejectRateSummary.tsx` 72,
+`StructureFitUpInspection` ~1411, `StructureFinalInspection` ~1125. Removing the duplicated export plumbing and the request table helped
+only on `NDTRequests`, so the 600-line target is met there and **not met** on
+the other three; the remaining work is extracting presentational
+sub-components (search/filter bar, edit dialog, table body) from those screens.
+
+**Remaining Phase 3 work:** split `NDTStatus`, `StructureFitUpInspection`, and
+`StructureFinalInspection` into presentational components, and run the
+authenticated Playwright flow against a seeded stack.
+A CI `e2e` job is deliberately not added yet: it needs a deterministic fixture
+(shipped SQLite seed or a provisioning script) plus a Playwright browser cache;
+the specs and config are ready for it.
 
 ## 10. Non-goals
 

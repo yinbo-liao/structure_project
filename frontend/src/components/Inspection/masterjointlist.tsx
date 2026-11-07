@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Container,
   Paper,
@@ -22,12 +22,13 @@ import {
 import { Add, Refresh, Upload, Download, Sync } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import EditableTable, { Column } from '../Common/EditableTable';
+import { ErrorState, LoadingState } from '../Common/AsyncState';
+import { useAsyncData } from '../../hooks/useAsyncData';
 import ApiService from '../../services/api';
 
 const MasterJointList: React.FC = () => {
   const { selectedProject, canEdit, canDelete, isAdmin } = useAuth();
-  const [joints, setJoints] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [message, setMessage] = useState('');
@@ -62,13 +63,8 @@ const MasterJointList: React.FC = () => {
     inspection_category: 'type-I'
   });
 
-  const fetchJoints = useCallback(async () => {
-    if (!selectedProject) return;
-    
-    try {
-      setLoading(true);
-      const structureData = await ApiService.getStructureMasterJointList(selectedProject!.id);
-      const data = structureData.map((item: any) => ({
+  const mapJoint = (item: any) => ({
+
         id: item.id,
         project_id: item.project_id,
         draw_no: item.draw_no,
@@ -106,22 +102,25 @@ const MasterJointList: React.FC = () => {
         ndt_comprehensive_status: item.ndt_comprehensive_status || '-',
         ndt_last_sync: item.ndt_last_sync || '',
         ndt_sync_status: item.ndt_sync_status || ''
-      }));
-      setJoints(data);
-    } catch (error: any) {
-      console.error('Error fetching master joints:', error);
-      const detail = error?.response?.data?.detail;
-      setMessage(detail || 'Error fetching master joints');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedProject]);
+  });
 
-  useEffect(() => {
-    if (selectedProject) {
-      fetchJoints();
-    }
-  }, [selectedProject, fetchJoints]);
+  const {
+    data: jointRows,
+    loading,
+    error: loadError,
+    reload: fetchJoints,
+  } = useAsyncData<any[]>(
+    async () => {
+      if (!selectedProject) return [];
+      const structureData = await ApiService.getStructureMasterJointList(
+        selectedProject.id
+      );
+      return structureData.map(mapJoint);
+    },
+    [selectedProject?.id],
+    { enabled: Boolean(selectedProject), initialData: [] }
+  );
+  const joints = jointRows ?? [];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -275,7 +274,7 @@ const MasterJointList: React.FC = () => {
     if (!confirmed) return;
 
     try {
-      setLoading(true);
+      setBusy(true);
       const result = await ApiService.bulkCreateOrUpdateStructureFitUpFromMasterJoints(selectedProject!.id, selectedJointIds);
       await fetchJoints();
       setSelectedJointIds([]);
@@ -289,7 +288,7 @@ const MasterJointList: React.FC = () => {
     } catch (error: any) {
       setMessage(error?.response?.data?.detail || 'Error creating/updating fit-up records from selected master joints');
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
@@ -554,6 +553,10 @@ const MasterJointList: React.FC = () => {
 
   return (
     <Container maxWidth={false} sx={{ mt: 4, px: 2 }}>
+      {loadError && <ErrorState message={loadError} onRetry={fetchJoints} />}
+      {loading && joints.length === 0 && (
+        <LoadingState label="Loading master joints…" />
+      )}
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
         <Typography variant="h4" component="h1">
           Structure Master Joint List
@@ -581,9 +584,11 @@ const MasterJointList: React.FC = () => {
               color="secondary"
               startIcon={<Add />}
               onClick={handleBulkCreateOrUpdateFitUp}
-              disabled={loading || selectedJointIds.length === 0}
+              disabled={busy || loading || selectedJointIds.length === 0}
             >
-              {selectedJointIds.length > 0
+              {busy
+                ? 'Updating…'
+                : selectedJointIds.length > 0
                 ? `Create/Update Fit Up (${selectedJointIds.length})`
                 : 'Create/Update Fit Up'}
             </Button>

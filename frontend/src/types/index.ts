@@ -19,6 +19,12 @@ export interface Project {
   code: string;
   description: string;
   project_type: 'pipe' | 'structure';
+  builder_name?: string | null;
+  /** Image data URL (data:image/...) shown beside the builder name. */
+  builder_logo?: string | null;
+  client_name?: string | null;
+  client_logo?: string | null;
+  project_class?: string | null;
   owner_id: number;
   created_at: string;
   updated_at: string;

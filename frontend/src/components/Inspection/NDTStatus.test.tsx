@@ -1,8 +1,11 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { axe, toHaveNoViolations } from 'jest-axe';
 import NDTStatus from './NDTStatus';
 import ApiService from '../../services/api';
+
+expect.extend(toHaveNoViolations);
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -181,5 +184,13 @@ describe('NDT status inline editing', () => {
 
     await waitFor(() => expect(screen.queryByLabelText('Test length')).toBeNull());
     expect(ApiService.updateNDTStatusRecord).not.toHaveBeenCalled();
+  });
+
+  test('has no accessibility violations once loaded', async () => {
+    const { container } = render(<NDTStatus />);
+
+    await waitFor(() => expect(container.querySelector('table')).toBeTruthy());
+
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

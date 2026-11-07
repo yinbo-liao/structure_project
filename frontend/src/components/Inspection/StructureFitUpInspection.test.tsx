@@ -1,8 +1,11 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { axe, toHaveNoViolations } from 'jest-axe';
 import StructureFitUpInspection from './StructureFitUpInspection';
 import ApiService from '../../services/api';
+
+expect.extend(toHaveNoViolations);
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -84,5 +87,15 @@ describe('Structure fit-up final inspection highlight', () => {
     const highlighted = container.querySelector('[data-has-final-inspection="true"]');
     expect(highlighted).toHaveTextContent('J-1');
     expect(container.querySelectorAll('tbody tr').length).toBe(2);
+  });
+
+  test('has no accessibility violations once loaded', async () => {
+    (ApiService.getStructureFinalInspections as jest.Mock).mockResolvedValue([]);
+
+    const { container } = render(<StructureFitUpInspection />);
+
+    await screen.findByText('J-1');
+
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

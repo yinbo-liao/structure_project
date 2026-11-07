@@ -145,12 +145,9 @@ export class ApiService {
     return response.data;
   }
 
-  static async createProject(projectData: {
-    name: string;
-    code: string;
-    description?: string;
-    project_type?: 'pipe' | 'structure';
-  }): Promise<Project> {
+  static async createProject(
+    projectData: Partial<Project> & { name: string; code: string }
+  ): Promise<Project> {
     const response = await axios.post('/projects', { ...projectData, project_type: projectData.project_type || 'structure' });
     return response.data;
   }

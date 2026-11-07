@@ -93,6 +93,26 @@ class ProjectFields(BaseSchema):
     code: str
     description: Optional[str] = None
     project_type: Optional[str] = "structure"
+    builder_name: Optional[str] = None
+    builder_logo: Optional[str] = None
+    client_name: Optional[str] = None
+    client_logo: Optional[str] = None
+    project_class: Optional[str] = None
+
+    @field_validator('builder_logo', 'client_logo', mode='before')
+    @classmethod
+    def _validate_logo(cls, value):
+        """Accept a small image data URL, not an arbitrary link or blob."""
+        if value is None or value == '':
+            return None
+        if not isinstance(value, str):
+            raise ValueError('logo must be an image data URL string')
+        if not value.startswith('data:image/'):
+            raise ValueError('logo must be an image data URL (data:image/...)')
+        # ~2 MB of base64 is roughly a 1.5 MB image; keeps rows and responses sane.
+        if len(value) > 2_000_000:
+            raise ValueError('logo is too large (limit about 1.5 MB)')
+        return value
 
 class JointFields(BaseSchema):
     """Joint-related fields"""

@@ -111,6 +111,13 @@ def create_performance_indexes():
 
 # Column migration registry: table_name -> [(column_name, column_type), ...]
 COLUMN_MIGRATIONS = {
+    "projects": [
+        ("builder_name", "VARCHAR(255)"),
+        ("builder_logo", "TEXT"),
+        ("client_name", "VARCHAR(255)"),
+        ("client_logo", "TEXT"),
+        ("project_class", "VARCHAR(100)"),
+    ],
     "users": [
         ("last_login", "DATETIME"),
         ("created_at", "DATETIME"),

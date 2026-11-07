@@ -66,6 +66,8 @@ CI=true npx -y node@18.20.4 node_modules/react-scripts/bin/react-scripts.js test
 
 The first run in a session pays a large transform cost (~3 min per file). `src/setupTests.ts` globally loads `@testing-library/jest-dom`; `jest-axe` is available for accessibility checks (`expect.extend(toHaveNoViolations)` per suite).
 
+**E2E**: `frontend/e2e/*.spec.ts` run with Playwright (`npm run e2e`, first time `npm run e2e:install`) against an already-running frontend + backend — they are not part of `npm test`. The authenticated flow is skipped unless `E2E_EMAIL`/`E2E_PASSWORD` are set; `E2E_BASE_URL` overrides the default `http://localhost:5000`. See `docs/environments.md`.
+
 ### Docker
 
 ```powershell
@@ -117,7 +119,8 @@ backend/app/
 
 - `contexts/AuthContext.tsx` owns login/logout, token in `localStorage`, current user, and **selectedProject** (also persisted in `localStorage`). Route guards in `App.tsx` (`ProtectedRoute`, `ProjectRequiredRoute`, `AdminRoute`) are UX-only; the backend is the authority.
 - `services/api.ts` is the single axios client (interceptors add the bearer token and redirect on 401) and exposes `ApiService` static methods. There is no `apiClient.ts`.
-- `hooks/useAsyncData.ts` is the shared loader hook (deps, `enabled`, `reload`, stale-response guard). `components/Common/AsyncState.tsx` holds the shared `LoadingState` / `EmptyState` / `ErrorState` / `ForbiddenState` / `ReadOnlyBanner`. MaterialRegister is migrated; the other large screens still carry their own loading/error state.
+- `hooks/useAsyncData.ts` is the shared loader hook (deps, `enabled`, `reload`, stale-response guard). `components/Common/AsyncState.tsx` holds the shared `LoadingState` / `EmptyState` / `ErrorState` / `ForbiddenState` / `ReadOnlyBanner`. MaterialRegister, WPSRegister, WelderRegister, and masterjointlist use the hook; every Inspection screen renders the shared load/error states.
+- `utils/csv.ts` (`escapeCsvCell` / `buildCsv` / `downloadCsv`) is the only CSV export path — never build CSV strings inline; unquoted values shift columns when a field contains a comma. `utils/ndtRequests.ts` holds the NDT request identity key and duplicate-group scan used by the NDT request screen.
 - Large screens live in `components/Inspection/*` (1k+ lines each) and call `ApiService` with `selectedProject.id`.
 - All backend calls are under `/api/v1`; `REACT_APP_API_URL` overrides the base URL.
 

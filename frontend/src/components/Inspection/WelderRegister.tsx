@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Container, Typography, Box, Paper, Grid, TextField, Button,
   FormControl, InputLabel, Select, MenuItem, Chip, Alert,
@@ -7,6 +7,8 @@ import {
 } from '@mui/material';
 import Upload from '@mui/icons-material/Upload';
 import { useAuth } from '../../contexts/AuthContext';
+import { ErrorState, LoadingState } from '../Common/AsyncState';
+import { useAsyncData } from '../../hooks/useAsyncData';
 import ApiService from '../../services/api';
 
 interface TabPanelProps {
@@ -33,8 +35,7 @@ function TabPanel(props: TabPanelProps) {
 const WelderRegister: React.FC = () => {
   const { selectedProject, isAdmin } = useAuth();
   const isStructureProject = selectedProject?.project_type === 'structure';
-  const [items, setItems] = useState<any[]>([]);
-  const [form, setForm] = useState<any>({ 
+  const [form, setForm] = useState<any>({
     welder_no: '', 
     welder_name: '', 
     qualification: '', 
@@ -75,13 +76,20 @@ const WelderRegister: React.FC = () => {
     }
   };
 
-  const load = async () => {
-    if (!selectedProject) return;
-    const data = await ApiService.getWelderRegister(selectedProject!.id);
-    setItems(data);
-  };
-
-  useEffect(() => { load(); }, [selectedProject]);
+  const {
+    data: welderRows,
+    loading,
+    error: loadError,
+    reload: load,
+  } = useAsyncData<any[]>(
+    () =>
+      selectedProject
+        ? ApiService.getWelderRegister(selectedProject.id)
+        : Promise.resolve([]),
+    [selectedProject?.id],
+    { enabled: Boolean(selectedProject), initialData: [] }
+  );
+  const items = welderRows ?? [];
 
   const getErrorMessage = (error: any, fallback: string) => {
     const detail = error?.response?.data?.detail;
@@ -247,6 +255,11 @@ const WelderRegister: React.FC = () => {
           )}
         </Stack>
       </Box>
+
+      {loadError && <ErrorState message={loadError} onRetry={load} />}
+      {loading && items.length === 0 && (
+        <LoadingState label="Loading welder records…" />
+      )}
 
       {message && (
         <Alert severity={messageSeverity} sx={{ mb: 2 }} onClose={() => setMessage('')}>
@@ -417,7 +430,7 @@ const WelderRegister: React.FC = () => {
         </Box>
 
         <TabPanel value={tabValue} index={0}>
-          {items.length === 0 ? (
+          {!loading && items.length === 0 ? (
             <Box sx={{ textAlign: 'center', py: 4 }}>
               <Typography variant="h6" color="text.secondary">
                 No welder records found

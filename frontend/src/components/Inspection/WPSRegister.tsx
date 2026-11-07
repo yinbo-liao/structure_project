@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { 
   Container, Typography, Box, Paper, Grid, TextField, Button, 
   FormControl, InputLabel, Select, MenuItem, Chip, 
@@ -8,6 +8,8 @@ import {
 } from '@mui/material';
 import { Upload } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
+import { ErrorState, LoadingState } from '../Common/AsyncState';
+import { useAsyncData } from '../../hooks/useAsyncData';
 import ApiService from '../../services/api';
 
 interface TabPanelProps {
@@ -34,8 +36,7 @@ function TabPanel(props: TabPanelProps) {
 const WPSRegister: React.FC = () => {
   const { selectedProject, isAdmin } = useAuth();
   const isStructureProject = selectedProject?.project_type === 'structure';
-  const [items, setItems] = useState<any[]>([]);
-  const [form, setForm] = useState<any>({ 
+  const [form, setForm] = useState<any>({
     wps_no: '', 
     job_trade: 'structure', 
     position: '', 
@@ -58,13 +59,20 @@ const WPSRegister: React.FC = () => {
 
   const processOptions = ['GTAW', 'FCAW', 'SAW', 'SMAW', 'FCAW-Oribit.'];
 
-  const load = async () => {
-    if (!selectedProject) return;
-    const data = await ApiService.getWPSRegister(selectedProject!.id);
-    setItems(data);
-  };
-
-  useEffect(() => { load(); }, [selectedProject]);
+  const {
+    data: wpsRows,
+    loading,
+    error: loadError,
+    reload: load,
+  } = useAsyncData<any[]>(
+    () =>
+      selectedProject
+        ? ApiService.getWPSRegister(selectedProject.id)
+        : Promise.resolve([]),
+    [selectedProject?.id],
+    { enabled: Boolean(selectedProject), initialData: [] }
+  );
+  const items = wpsRows ?? [];
 
   const getErrorMessage = (error: any, fallback: string) => {
     const detail = error?.response?.data?.detail;
@@ -186,6 +194,11 @@ const WPSRegister: React.FC = () => {
           )}
         </Stack>
       </Box>
+
+      {loadError && <ErrorState message={loadError} onRetry={load} />}
+      {loading && items.length === 0 && (
+        <LoadingState label="Loading WPS records…" />
+      )}
 
       {message && (
         <Alert severity={messageSeverity} sx={{ mb: 2 }} onClose={() => setMessage('')}>
@@ -322,7 +335,7 @@ const WPSRegister: React.FC = () => {
         </Box>
 
         <TabPanel value={tabValue} index={0}>
-          {items.length === 0 ? (
+          {!loading && items.length === 0 ? (
             <Box sx={{ textAlign: 'center', py: 4 }}>
               <Typography variant="h6" color="text.secondary">
                 No WPS records found

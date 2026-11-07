@@ -35,6 +35,8 @@ import { Refresh, Add, Edit, Delete, Search, Clear, Download, Save, Close } from
 import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 import { FinalInspection as FinalInspectionType, FitUpInspection } from '../../types';
+import { ErrorState } from '../Common/AsyncState';
+import { downloadCsv } from '../../utils/csv';
 
 // Define a structure-specific type extending the base type
 interface StructureFinalInspectionType extends FinalInspectionType {
@@ -580,26 +582,14 @@ const StructureFinalInspection: React.FC = () => {
       'Final Result', 'Final Date', 'Report No', 'Remarks'
     ];
     
-    const csvContent = [
-      headers.join(','),
-      ...filteredRecords.map(r => [
-        r.block_no, r.draw_no, r.structure_category, r.page_no, r.joint_no,
-        r.weld_type, r.wps_no, r.welder_no, r.ndt_type, r.weld_length,
-        r.final_result, r.final_date ? new Date(r.final_date).toLocaleDateString() : '', r.final_report_no, `"${(r.remarks || '').replace(/"/g, '""')}"`
-      ].join(','))
-    ].join('\n');
-    
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement('a');
-    if (link.download !== undefined) {
-      const url = URL.createObjectURL(blob);
-      link.setAttribute('href', url);
-      link.setAttribute('download', 'structure_final_inspections.csv');
-      link.style.visibility = 'hidden';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    }
+    const rows = filteredRecords.map(r => [
+      r.block_no, r.draw_no, r.structure_category, r.page_no, r.joint_no,
+      r.weld_type, r.wps_no, r.welder_no, r.ndt_type, r.weld_length,
+      r.final_result, r.final_date ? new Date(r.final_date).toLocaleDateString() : '',
+      r.final_report_no, r.remarks
+    ]);
+
+    downloadCsv('structure_final_inspections.csv', headers, rows);
   };
 
   return (
@@ -640,19 +630,21 @@ const StructureFinalInspection: React.FC = () => {
         </Box>
       </Box>
 
-      {error && <Alert severity="error" sx={{ mb: 3 }} onClose={() => setError(null)}>{error}</Alert>}
+      {error && <ErrorState message={error} onRetry={fetchFinalRecords} />}
 
       {/* Search Section */}
       <Paper sx={{ p: 2, mb: 3 }}>
-        <Typography variant="h6" gutterBottom>
+        <Typography variant="h6" component="h2" gutterBottom>
           <Search sx={{ verticalAlign: 'middle', mr: 1 }} />
           Search Final Inspections
         </Typography>
         <Grid container spacing={2} alignItems="center">
           <Grid item xs={12} sm={6} md={3}>
             <FormControl fullWidth size="small">
-              <InputLabel>Structure Category</InputLabel>
+              <InputLabel id="final-search-category-label">Structure Category</InputLabel>
               <Select
+                labelId="final-search-category-label"
+                id="final-search-category"
                 value={search.structure_category}
                 label="Structure Category"
                 onChange={(e) => setSearch({ ...search, structure_category: e.target.value })}
@@ -666,8 +658,10 @@ const StructureFinalInspection: React.FC = () => {
           </Grid>
           <Grid item xs={12} sm={6} md={3}>
             <FormControl fullWidth size="small">
-              <InputLabel>Drawing No</InputLabel>
+              <InputLabel id="final-search-draw-no-label">Drawing No</InputLabel>
               <Select
+                labelId="final-search-draw-no-label"
+                id="final-search-draw-no"
                 value={search.draw_no}
                 label="Drawing No"
                 onChange={(e) => setSearch({ ...search, draw_no: e.target.value })}
@@ -701,8 +695,10 @@ const StructureFinalInspection: React.FC = () => {
           </Grid>
           <Grid item xs={12} sm={6} md={2}>
             <FormControl fullWidth size="small">
-              <InputLabel>Result</InputLabel>
+              <InputLabel id="final-search-result-label">Result</InputLabel>
               <Select
+                labelId="final-search-result-label"
+                id="final-search-result"
                 value={search.final_result}
                 label="Result"
                 onChange={(e) => setSearch({ ...search, final_result: e.target.value })}
@@ -727,13 +723,14 @@ const StructureFinalInspection: React.FC = () => {
           <TableHead>
             <TableRow>
               <TableCell padding="checkbox">
-                 <Checkbox 
+                 <Checkbox
                     checked={records.length > 0 && selectedRows.length === records.length}
                     indeterminate={selectedRows.length > 0 && selectedRows.length < records.length}
                     onChange={(e) => {
                       if (e.target.checked) setSelectedRows(records.map(r => r.id));
                       else setSelectedRows([]);
                     }}
+                    inputProps={{ 'aria-label': 'select all final inspections' }}
                  />
               </TableCell>
               <TableCell>Block No</TableCell>
@@ -765,12 +762,13 @@ const StructureFinalInspection: React.FC = () => {
               filteredRecords.map((record) => (
                 <TableRow key={record.id} hover selected={selectedRows.includes(record.id)}>
                    <TableCell padding="checkbox">
-                      <Checkbox 
+                      <Checkbox
                         checked={selectedRows.includes(record.id)}
                         onChange={(e) => {
                            if (e.target.checked) setSelectedRows([...selectedRows, record.id]);
                            else setSelectedRows(selectedRows.filter(id => id !== record.id));
                         }}
+                        inputProps={{ 'aria-label': `select ${record.joint_no || 'row'}` }}
                       />
                    </TableCell>
                    <TableCell>{record.block_no}</TableCell>
@@ -795,8 +793,8 @@ const StructureFinalInspection: React.FC = () => {
                    <TableCell>{record.final_report_no}</TableCell>
                    {(canEdit() || canDelete()) && (
                      <TableCell>
-                      <IconButton size="small" onClick={() => handleEditClick(record)} disabled={!canEdit()}><Edit fontSize="small" /></IconButton>
-                      <IconButton size="small" onClick={() => handleDeleteClick(record)} disabled={!canDelete()}><Delete fontSize="small" /></IconButton>
+                      <IconButton size="small" aria-label="Edit record" onClick={() => handleEditClick(record)} disabled={!canEdit()}><Edit fontSize="small" /></IconButton>
+                      <IconButton size="small" aria-label="Delete record" onClick={() => handleDeleteClick(record)} disabled={!canDelete()}><Delete fontSize="small" /></IconButton>
                      </TableCell>
                    )}
                 </TableRow>
@@ -817,6 +815,7 @@ const StructureFinalInspection: React.FC = () => {
                  <InputLabel>Select Pending Fitup</InputLabel>
                  <Select
                    value=""
+                   aria-label="Select Pending Fitup"
                    label="Select Pending Fitup"
                    onChange={(e) => handlePendingJointSelect(Number(e.target.value))}
                  >
@@ -884,6 +883,7 @@ const StructureFinalInspection: React.FC = () => {
                     <InputLabel>NDT Type</InputLabel>
                     <Select
                       multiple
+                      aria-label="NDT Type"
                       value={formData.ndt_type ? formData.ndt_type.split(',').map(s => s.trim()).filter(Boolean) : []}
                       label="NDT Type"
                       onChange={(e) => {
@@ -907,7 +907,7 @@ const StructureFinalInspection: React.FC = () => {
                <Grid item xs={6}>
                   <FormControl fullWidth>
                     <InputLabel>Result</InputLabel>
-                    <Select value={formData.final_result} label="Result" onChange={e => setFormData({...formData, final_result: e.target.value})}>
+                    <Select aria-label="Result" value={formData.final_result} label="Result" onChange={e => setFormData({...formData, final_result: e.target.value})}>
                        <MenuItem value="accepted">Accepted</MenuItem>
                        <MenuItem value="rejected">Rejected</MenuItem>
                     </Select>
@@ -984,6 +984,7 @@ const StructureFinalInspection: React.FC = () => {
                     <InputLabel>NDT Type</InputLabel>
                     <Select
                       multiple
+                      aria-label="NDT Type"
                       value={formData.ndt_type ? formData.ndt_type.split(',').map(s => s.trim()).filter(Boolean) : []}
                       label="NDT Type"
                       onChange={(e) => {
@@ -1007,7 +1008,7 @@ const StructureFinalInspection: React.FC = () => {
                <Grid item xs={6}>
                   <FormControl fullWidth>
                     <InputLabel>Result</InputLabel>
-                    <Select value={formData.final_result} label="Result" onChange={e => setFormData({...formData, final_result: e.target.value})}>
+                    <Select aria-label="Result" value={formData.final_result} label="Result" onChange={e => setFormData({...formData, final_result: e.target.value})}>
                        <MenuItem value="accepted">Accepted</MenuItem>
                        <MenuItem value="rejected">Rejected</MenuItem>
                     </Select>
@@ -1046,7 +1047,7 @@ const StructureFinalInspection: React.FC = () => {
              <TextField label="Final Date" type="date" fullWidth InputLabelProps={{ shrink: true }} value={bulkUpdateData.final_date} onChange={e => setBulkUpdateData({...bulkUpdateData, final_date: e.target.value})} />
              <FormControl fullWidth>
                 <InputLabel>Result</InputLabel>
-                <Select value={bulkUpdateData.final_result} label="Result" onChange={e => setBulkUpdateData({...bulkUpdateData, final_result: e.target.value})}>
+                <Select aria-label="Result" value={bulkUpdateData.final_result} label="Result" onChange={e => setBulkUpdateData({...bulkUpdateData, final_result: e.target.value})}>
                    <MenuItem value=""><em>(No Change)</em></MenuItem>
                    <MenuItem value="accepted">Accepted</MenuItem>
                    <MenuItem value="rejected">Rejected</MenuItem>
@@ -1097,6 +1098,7 @@ const StructureFinalInspection: React.FC = () => {
                 <InputLabel>NDT Type</InputLabel>
                 <Select
                   multiple
+                  aria-label="NDT Type"
                   value={bulkUpdateData.ndt_type ? bulkUpdateData.ndt_type.split(',').map(s => s.trim()).filter(Boolean) : []}
                   label="NDT Type"
                   onChange={(e) => {
