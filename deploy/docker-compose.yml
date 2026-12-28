@@ -23,6 +23,9 @@ services:
       DB_TYPE: postgres
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       SECRET_KEY: ${SECRET_KEY}
+      ENVIRONMENT: production
+      DEBUG: "false"
+      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD}
       ALLOWED_HOSTS: ${APP_DOMAIN:?set APP_DOMAIN},api.${APP_DOMAIN:?set APP_DOMAIN}
       ALLOW_ORIGINS: https://${APP_DOMAIN:?set APP_DOMAIN}
       TEST_LOGIN_BYPASS: "false"

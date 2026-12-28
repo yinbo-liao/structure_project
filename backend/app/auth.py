@@ -3,8 +3,10 @@ from passlib.context import CryptContext
 from datetime import datetime, timedelta, timezone
 import os
 import logging
-from typing import List, Optional
-from fastapi import Depends, HTTPException, status
+from typing import List, Mapping, Optional
+from urllib.parse import unquote, urlsplit
+import re
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from app.database import get_db
@@ -16,12 +18,117 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# Production configuration validation
+# ---------------------------------------------------------------------------
+WEAK_SECRET_KEYS = {
+    "secret",
+    "changeme",
+    "default",
+    "dev-secret-key-change-in-production",
+    "your-super-secret-key-change-in-production",
+    "your_very_secure_secret_key_here",
+    "your-secret-key-here-change-in-production",
+}
+WEAK_ADMIN_PASSWORDS = {
+    "admin123",
+    "admin",
+    "admin@123",
+    "password",
+    "password123",
+    "changeme",
+    "123456",
+    "12345678",
+}
+INSECURE_DB_PASSWORDS = {
+    "password123",
+    "password",
+    "postgres",
+    "admin",
+    "changeme",
+}
+MIN_SECRET_KEY_LENGTH = 32
+MIN_ADMIN_PASSWORD_LENGTH = 12
+
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def _env_flag(environ: Mapping[str, str], name: str, default: str = "false") -> bool:
+    return str(environ.get(name, default)).strip().lower() in _TRUTHY
+
+
+def is_weak_secret_key(value: Optional[str]) -> bool:
+    if not value or len(value) < MIN_SECRET_KEY_LENGTH:
+        return True
+    return value.strip().lower() in WEAK_SECRET_KEYS
+
+
+def is_weak_admin_password(value: Optional[str]) -> bool:
+    if not value or len(value) < MIN_ADMIN_PASSWORD_LENGTH:
+        return True
+    return value.strip().lower() in WEAK_ADMIN_PASSWORDS
+
+
+def _url_password(database_url: str) -> Optional[str]:
+    try:
+        parts = urlsplit(database_url)
+        return unquote(parts.password) if parts.password is not None else None
+    except Exception:
+        return None
+
+
+def is_insecure_database_url(database_url: Optional[str]) -> bool:
+    if not database_url:
+        return False
+    password = _url_password(database_url)
+    return bool(password and password.strip().lower() in INSECURE_DB_PASSWORDS)
+
+
+def production_config_violations(environ: Optional[Mapping[str, str]] = None) -> List[str]:
+    """Return human-readable violations when production config is insecure."""
+    env = os.environ if environ is None else environ
+    if str(env.get("ENVIRONMENT", "development")).strip().lower() != "production":
+        return []
+
+    violations: List[str] = []
+    if _env_flag(env, "DEBUG", "false"):
+        violations.append("DEBUG must be false in production")
+    if is_weak_secret_key(env.get("SECRET_KEY")):
+        violations.append(
+            "SECRET_KEY is missing, shorter than "
+            f"{MIN_SECRET_KEY_LENGTH} characters, or uses a known default in production"
+        )
+    if is_weak_admin_password(env.get("DEFAULT_ADMIN_PASSWORD")):
+        violations.append(
+            "DEFAULT_ADMIN_PASSWORD is missing, shorter than "
+            f"{MIN_ADMIN_PASSWORD_LENGTH} characters, or a known weak default in production"
+        )
+    db_type = str(env.get("DB_TYPE", "sqlite")).strip().lower()
+    if db_type != "sqlite":
+        # database.py falls back to postgres:postgres when DATABASE_URL is unset.
+        db_url = env.get("DATABASE_URL") or (
+            "postgresql://postgres:postgres@localhost:5432/project_management"
+        )
+        if is_insecure_database_url(db_url):
+            violations.append("DATABASE_URL uses an insecure default database password")
+    return violations
+
+
+def validate_production_config(environ: Optional[Mapping[str, str]] = None) -> None:
+    """Raise RuntimeError listing every insecure production setting."""
+    violations = production_config_violations(environ)
+    if violations:
+        raise RuntimeError(
+            "Insecure production configuration: " + "; ".join(violations)
+        )
+
+
 SECRET_KEY = os.getenv("SECRET_KEY")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
 _ENV = os.getenv("ENVIRONMENT", "development")
-_is_dev = _ENV != "production"
+_is_dev = _ENV.strip().lower() != "production"
 
 if not SECRET_KEY:
     if _is_dev:
@@ -29,6 +136,10 @@ if not SECRET_KEY:
         logger.warning("SECRET_KEY not set, using insecure dev default")
     else:
         raise RuntimeError("SECRET_KEY environment variable is required in production")
+elif not _is_dev and is_weak_secret_key(SECRET_KEY):
+    raise RuntimeError(
+        "SECRET_KEY is shorter than 32 characters or uses a known default in production"
+    )
 
 _allow_test_bypass = (
     os.getenv("TEST_LOGIN_BYPASS", "false").lower() == "true"
@@ -126,7 +237,7 @@ def authenticate_user(db: Session, email: str, password: str):
     if not user:
         if _allow_test_bypass:
             allowed = {
-                "admin@mpdms.com": ["admin", "admin123"],
+                "admin@mpdms.com": ["admin"],
                 "inspector@mpdms.com": ["inspect"],
                 "visitor@mpdms.com": ["visit"],
             }
@@ -228,7 +339,25 @@ def get_user_project_ids(db: Session, user: User) -> List[int]:
     return [row[0] for row in rows]
 
 
+_PASSWORD_CHANGE_ALLOWED_PATHS = {
+    "/api/v1/users/me",
+    "/api/v1/verify-token",
+    "/api/v1/logout",
+    "/api/v1/refresh",
+}
+_PASSWORD_CHANGE_PATH_RE = re.compile(r"^/api/v1/users/\d+/change-password$")
+
+
+def _password_change_allowed(request: Request) -> bool:
+    """Only profile/password-change/session endpoints stay usable before a reset."""
+    path = request.url.path
+    return path in _PASSWORD_CHANGE_ALLOWED_PATHS or bool(
+        _PASSWORD_CHANGE_PATH_RE.match(path)
+    )
+
+
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db)
 ):
@@ -283,10 +412,17 @@ async def get_current_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=account_suspension_detail(user),
         )
+    if user.password_change_required and not _password_change_allowed(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password change required. Update your password to continue.",
+            headers={"X-Password-Change-Required": "true"},
+        )
     return user
 
 
 async def get_optional_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db),
 ) -> Optional[User]:
@@ -299,7 +435,9 @@ async def get_optional_current_user(
     if credentials is None:
         return None
     try:
-        return await get_current_user(credentials=credentials, db=db)
+        return await get_current_user(
+            request=request, credentials=credentials, db=db
+        )
     except HTTPException:
         return None
 

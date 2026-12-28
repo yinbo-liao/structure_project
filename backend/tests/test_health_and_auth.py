@@ -23,9 +23,12 @@ def test_security_headers_present(client):
     assert "geolocation=()" in response.headers["Permissions-Policy"]
 
 
-def test_login_success_returns_token(client):
+def test_login_success_returns_token(client, admin_token):
+    from tests.conftest import TEST_ADMIN_PASSWORD
+
     response = client.post(
-        "/api/v1/login", json={"username": "admin@mpdms.com", "password": "admin123"}
+        "/api/v1/login",
+        json={"username": "admin@mpdms.com", "password": TEST_ADMIN_PASSWORD},
     )
     assert response.status_code == 200
     body = response.json()
@@ -49,7 +52,8 @@ def test_login_unknown_user_rejected(client):
     assert response.status_code == 401
 
 
-def test_login_rate_limited_after_repeated_failures(client):
+def test_login_rate_limited_after_repeated_failures(client, admin_token):
+    from tests.conftest import TEST_ADMIN_PASSWORD
     # Failures against an unknown account still count toward the per-IP limit
     # without suspending a shared test user.
     for _ in range(5):
@@ -58,7 +62,8 @@ def test_login_rate_limited_after_repeated_failures(client):
             json={"username": "rate-limit@example.test", "password": "wrong"},
         )
     response = client.post(
-        "/api/v1/login", json={"username": "admin@mpdms.com", "password": "admin123"}
+        "/api/v1/login",
+        json={"username": "admin@mpdms.com", "password": TEST_ADMIN_PASSWORD},
     )
     assert response.status_code == 429
 

@@ -25,7 +25,9 @@
 ## Environment Variables
 - Backend
   - `DATABASE_URL`: `postgresql://<user>:<password>@db:5432/<db>`
-  - `JWT_SECRET`: long random string
+  - `SECRET_KEY`: long random string (32+ characters, not a known default; startup fails in production if weak)
+  - `DEFAULT_ADMIN_PASSWORD`: strong initial admin password (12+ characters; first login must change it)
+  - `DEBUG=false` and `ENVIRONMENT=production` (startup fails if `DEBUG=true`)
   - `ALLOWED_HOSTS`: `app.sampleproject.site,api.sampleproject.site`
   - `ALLOW_ORIGINS`: `https://app.sampleproject.site`
   - `TEST_LOGIN_BYPASS`: `false`

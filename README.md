@@ -75,15 +75,15 @@ A comprehensive digital inspection management system designed for fabrication pr
    ```
 
 5. **Access the application**
-   - Frontend: http://localhost:3000
-   - Backend API: http://localhost:8000
+   - Frontend: http://localhost:5000 (localhost-bound in docker-compose)
+   - Backend API: http://localhost:8000 (localhost-bound in docker-compose)
    - API Documentation: http://localhost:8000/docs
 
-### Default Admin Credentials
-- **Email**: admin@mpdms.com
-- **Password**: admin123
-
-⚠️ **Important**: Change the default password after first login!
+### Admin bootstrap
+- The admin email is `admin@mpdms.com`.
+- Set `DEFAULT_ADMIN_PASSWORD` in `.env` to a strong password (12+ characters, not a known default) before starting the stack.
+- The seeded admin is forced to change that password on first login (`password_change_required=true`); business endpoints return 403 until a new password is set via `/api/v1/users/{id}/change-password`.
+- Never commit `.env` or reuse the seed password in deployed environments.
 
 ## 📋 User Guide
 
@@ -154,9 +154,11 @@ DB_USER=postgres
 DB_PASSWORD=your_secure_password
 DATABASE_URL=postgresql://postgres:your_secure_password@db:5432/project_management
 
-# Security
-SECRET_KEY=your_very_secure_secret_key_here
-DEBUG=true
+# Security (required; generate with: python -c "import secrets; print(secrets.token_hex(32))")
+SECRET_KEY=<at least 32 random characters>
+DEFAULT_ADMIN_PASSWORD=<strong initial admin password, 12+ characters>
+ENVIRONMENT=production
+DEBUG=false
 
 # API Configuration
 API_URL=http://localhost:8000/api/v1
@@ -173,7 +175,7 @@ REACT_APP_API_URL=http://localhost:8000/api/v1
 
 ### Database Configuration
 
-The system uses PostgreSQL 13+ with the following key features:
+The system uses PostgreSQL 16+ with the following key features:
 - Proper indexing for query performance
 - Foreign key constraints for data integrity
 - Cascade delete for related records
@@ -326,7 +328,7 @@ npm test
 # Using curl
 curl -X POST http://localhost:8000/api/v1/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin@mpdms.com","password":"admin123"}'
+  -d '{"username":"admin@mpdms.com","password":"<your DEFAULT_ADMIN_PASSWORD>"}'
 ```
 
 ## 🔧 Development

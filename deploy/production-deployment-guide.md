@@ -48,7 +48,10 @@ POSTGRES_PASSWORD=strong_password_here
 POSTGRES_DB=project_management
 
 # Backend Configuration
-SECRET_KEY=your-secret-key-here-change-in-production
+SECRET_KEY=<generate with: openssl rand -hex 32>
+DEFAULT_ADMIN_PASSWORD=<strong initial admin password, 12+ characters>
+ENVIRONMENT=production
+DEBUG=false
 DATABASE_URL=postgresql://project_qa_admin:strong_password_here@postgres:5432/project_management
 REDIS_URL=redis://redis:6379/0
 

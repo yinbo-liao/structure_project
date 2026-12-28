@@ -25,6 +25,8 @@ from app.auth import (
     get_password_hash,
     require_admin,
     user_role_value,
+    validate_production_config,
+    verify_password,
 )
 from app.routes import auth, users, projects, ai, ai_assistant, structure_inspections, templates, ndt_sync
 
@@ -316,9 +318,13 @@ def _ensure_default_users():
                         role=info["role"],
                         hashed_password=get_password_hash(info["password"]),
                         is_active=True,
-                        password_change_required=False,
+                        password_change_required=True,
                     )
                     db.add(u)
+                elif verify_password(info["password"], u.hashed_password):
+                    # Still using the seed password: force a change on next login.
+                    if not u.password_change_required:
+                        u.password_change_required = True
             db.commit()
     except Exception as e:
         logger.warning(f"Could not ensure default users: {e}")
@@ -383,6 +389,7 @@ def _startup_bootstrap_enabled() -> bool:
 async def startup_event():
     """Initialize application on startup"""
     logger.info("Starting Multi-Project Data Management System...")
+    validate_production_config()
     if _startup_bootstrap_enabled():
         initialize_database()
         create_performance_indexes()

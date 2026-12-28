@@ -222,48 +222,25 @@ def get_structure_master_joint_list(
     if joint_no:
         query = query.filter(StructureMasterJointList.joint_no == joint_no)
     
-    # Exclude joints that already have fit-up records
-    if exclude_with_fitup:
-        # Get all joints that have fit-up records
-        joints_with_fitup = db.query(StructureFitUpInspection).filter(
-            StructureFitUpInspection.project_id == project_id
-        ).with_entities(
-            StructureFitUpInspection.draw_no,
-            StructureFitUpInspection.structure_category,
-            StructureFitUpInspection.page_no,
-            StructureFitUpInspection.drawing_rev,
-            StructureFitUpInspection.joint_no
-        ).distinct().all()
-        
-        # Create a set of tuples for quick lookup
-        fitup_joints_set = {
-            (fitup.draw_no, fitup.structure_category, fitup.page_no, fitup.drawing_rev, fitup.joint_no)
-            for fitup in joints_with_fitup
-            if all([fitup.draw_no, fitup.structure_category, fitup.page_no, fitup.drawing_rev, fitup.joint_no])
-        }
-        
-        # Filter out joints that are in the fitup set
-        if fitup_joints_set:
-            # We need to filter in the query itself
-            from sqlalchemy import not_, and_
-            
-            # Create a subquery or filter condition
-            conditions = []
-            for draw_no, structure_category, page_no, drawing_rev, joint_no in fitup_joints_set:
-                conditions.append(
-                    and_(
-                        StructureMasterJointList.draw_no == draw_no,
-                        StructureMasterJointList.structure_category == structure_category,
-                        StructureMasterJointList.page_no == page_no,
-                        StructureMasterJointList.drawing_rev == drawing_rev,
-                        StructureMasterJointList.joint_no == joint_no
-                    )
+    # Exclude joints that already have fit-up records.
+    # A correlated NOT EXISTS keeps this to a single SQL statement regardless
+    # of how many fit-up rows exist (the old OR-per-tuple form could exceed
+    # SQLite's parameter limit and produced huge SQL for thousands of joints).
+    if exclude_with_fitup and project_id is not None:
+        from sqlalchemy import and_, exists
+
+        query = query.filter(
+            ~exists().where(
+                and_(
+                    StructureFitUpInspection.project_id == project_id,
+                    StructureFitUpInspection.draw_no == StructureMasterJointList.draw_no,
+                    StructureFitUpInspection.structure_category == StructureMasterJointList.structure_category,
+                    StructureFitUpInspection.page_no == StructureMasterJointList.page_no,
+                    StructureFitUpInspection.drawing_rev == StructureMasterJointList.drawing_rev,
+                    StructureFitUpInspection.joint_no == StructureMasterJointList.joint_no,
                 )
-            
-            if conditions:
-                # Combine conditions with OR and negate with NOT
-                combined_condition = or_(*conditions)
-                query = query.filter(not_(combined_condition))
+            )
+        )
     
     return query.offset(skip).limit(limit).all()
 

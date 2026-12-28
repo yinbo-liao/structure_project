@@ -65,8 +65,10 @@ API call fails the run.
 
 | Variable | Purpose |
 |---|---|
-| `ENVIRONMENT=production` | Disables `/docs` and `/redoc`, requires `SECRET_KEY` |
-| `SECRET_KEY` | JWT signing key (HS256) |
+| `ENVIRONMENT=production` | Disables `/docs` and `/redoc`; enables startup fail-fast checks |
+| `SECRET_KEY` | JWT signing key (HS256); 32+ random characters, not a known default. Startup fails in production if weak/missing. |
+| `DEBUG` | Must be `false` in production (startup fails otherwise) |
+| `DEFAULT_ADMIN_PASSWORD` | Initial admin seed password; 12+ characters, not a known weak default. Startup fails in production if weak/missing. |
 | `DB_TYPE=postgres` | Select PostgreSQL |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `ALLOWED_HOSTS` | Comma-separated `TrustedHostMiddleware` allowlist |
@@ -91,7 +93,7 @@ API call fails the run.
 | Variable | Default | Purpose |
 |---|---|---|
 | `RUN_STARTUP_BOOTSTRAP` | `true` | When true, startup runs `create_all`, SQLite `ALTER TABLE` patches and performance indexes (local dev). Set `false` in production: schema is then owned by Alembic and startup only seeds the default admin. |
-| `DEFAULT_ADMIN_PASSWORD` | unset | Creates `admin@mpdms.com` on startup when set (both bootstrap modes) |
+| `DEFAULT_ADMIN_PASSWORD` | required in production | Creates/seeds `admin@mpdms.com` on startup when set (both bootstrap modes). Seeded accounts have `password_change_required=true` and must change the password on first login before other API calls succeed. |
 | `TEST_LOGIN_BYPASS` | unset | Non-production only; auto-creates/returns an admin bypass user |
 | `METRICS_TOKEN` | unset | When set, `/metrics` requires `Authorization: Bearer <token>` instead of an admin JWT. Use a long random value for Prometheus scrapers. |
 | `AUTH_VERIFY_RATE_LIMIT` | `60` | Per-IP `/verify-token` requests per 60 s |
@@ -145,15 +147,16 @@ The remaining `AI_*` knobs (RAG, memory, tool rounds, timeouts, fuzzy threshold)
 
 ### Root `docker-compose.yml` (local/staging)
 
-- `db`: PostgreSQL 13.
-- `backend`: `DB_TYPE=postgres` + `DATABASE_URL`.
-- `frontend`: multi-stage `frontend/Dockerfile` (Node 18 build → nginx on port 5000).
+- `db`: PostgreSQL 16 (host port bound to `127.0.0.1:5432`).
+- `backend`: `DB_TYPE=postgres` + `DATABASE_URL`, `ENVIRONMENT=production`, `DEBUG=false`; host port bound to `127.0.0.1:8000`. Requires `SECRET_KEY`, `DB_PASSWORD`, and `DEFAULT_ADMIN_PASSWORD` in `.env`.
+- `frontend`: multi-stage `frontend/Dockerfile` (Node 18 build → nginx on `127.0.0.1:5000`).
 - `nginx`: opt-in via `docker compose --profile tls up`; renders `nginx/nginx.conf` as a template and needs certificates at `/etc/letsencrypt`. Set `APP_DOMAIN` (default `localhost`).
 
 ### `deploy/docker-compose.yml` (production)
 
-Requires `${POSTGRES_DB}`, `${POSTGRES_USER}`, `${POSTGRES_PASSWORD}`, `${SECRET_KEY}`, `${CERTBOT_EMAIL}`, `${APP_DOMAIN}`.
-The `api` service must have `DB_TYPE=postgres`; `nginx` renders the same template.
+Requires `${POSTGRES_DB}`, `${POSTGRES_USER}`, `${POSTGRES_PASSWORD}`, `${SECRET_KEY}`, `${DEFAULT_ADMIN_PASSWORD}`, `${CERTBOT_EMAIL}`, `${APP_DOMAIN}`.
+The `api` service runs with `DB_TYPE=postgres`, `ENVIRONMENT=production`, `DEBUG=false`; only `nginx` publishes ports (80/443) — `db` and `api` are not published. `nginx` renders the same template.
+Startup fails fast in production when `SECRET_KEY` is missing/weak/default, `DEFAULT_ADMIN_PASSWORD` is weak/default, `DEBUG=true`, or the Postgres URL uses an insecure default password.
 
 ### GitHub Actions deploy
 

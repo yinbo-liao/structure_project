@@ -3,13 +3,13 @@ version: '3.8'
 
 services:
   db:
-    image: postgres:13
+    image: postgres:16
     environment:
       POSTGRES_DB: ${DB_NAME:-project_management}
       POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-password123}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -23,15 +23,17 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       DB_TYPE: postgres
-      DATABASE_URL: postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-password123}@db:5432/${DB_NAME:-project_management}
-      SECRET_KEY: ${SECRET_KEY:-your-super-secret-key-change-in-production}
+      DATABASE_URL: postgresql://${DB_USER:-postgres}:${DB_PASSWORD}@db:5432/${DB_NAME:-project_management}
+      SECRET_KEY: ${SECRET_KEY}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_API_URL: ${DEEPSEEK_API_URL:-https://api.deepseek.com/v1/chat/completions}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
-      DEBUG: ${DEBUG:-true}
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      DEBUG: ${DEBUG:-false}
+      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD}
       # Scraper token for /metrics; when empty, only an admin JWT can read it.
       METRICS_TOKEN: ${METRICS_TOKEN:-}
       # Schema is owned by Alembic; startup only seeds the default admin.
@@ -52,7 +54,7 @@ services:
         # CRA bakes this value in at build time, so it must be a build arg.
         REACT_APP_API_URL: ${REACT_APP_API_URL:-http://localhost:8000/api/v1}
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     depends_on:
       - backend
     restart: unless-stopped

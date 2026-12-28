@@ -16,6 +16,9 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+TEST_ADMIN_SEED_PASSWORD = "Test-Admin-Seed-Pass-42!"
+TEST_ADMIN_PASSWORD = "Test-Admin-Changed-Pass-99!"
+
 _TMP_DIR = Path(tempfile.mkdtemp(prefix="mpdms-tests-"))
 _SQLITE_PATH = (_TMP_DIR / "test.db").as_posix()
 
@@ -27,7 +30,7 @@ os.environ.update(
         "ENVIRONMENT": "development",
         "SECRET_KEY": "test-secret-key-not-for-production",
         "ALLOWED_HOSTS": "testserver,localhost,127.0.0.1",
-        "DEFAULT_ADMIN_PASSWORD": "admin123",
+        "DEFAULT_ADMIN_PASSWORD": TEST_ADMIN_SEED_PASSWORD,
         "TEST_LOGIN_BYPASS": "false",
         "REDIS_URL": "redis://127.0.0.1:6399/0",
         "DEEPSEEK_API_KEY": "",
@@ -77,7 +80,24 @@ def admin_token(client):
     rate_limiter.reset()
     response = client.post(
         "/api/v1/login",
-        json={"username": "admin@mpdms.com", "password": "admin123"},
+        json={"username": "admin@mpdms.com", "password": TEST_ADMIN_SEED_PASSWORD},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["user"]["password_change_required"] is True
+    # Seeded admins must rotate the seed password before using the API.
+    change = client.post(
+        f"/api/v1/users/{body['user']['id']}/change-password",
+        headers={"Authorization": f"Bearer {body['access_token']}"},
+        json={
+            "current_password": TEST_ADMIN_SEED_PASSWORD,
+            "new_password": TEST_ADMIN_PASSWORD,
+        },
+    )
+    assert change.status_code == 200, change.text
+    response = client.post(
+        "/api/v1/login",
+        json={"username": "admin@mpdms.com", "password": TEST_ADMIN_PASSWORD},
     )
     assert response.status_code == 200, response.text
     return response.json()["access_token"]
@@ -125,6 +145,14 @@ def make_user(client, admin_headers):
                 json={"is_active": False},
             )
             assert update.status_code == 200, update.text
+        # New users are forced to rotate their password on first login.
+        token = login(client, email, password)
+        change = client.post(
+            f"/api/v1/users/{user['id']}/change-password",
+            headers=auth_headers(token),
+            json={"current_password": password, "new_password": password},
+        )
+        assert change.status_code == 200, change.text
         token = login(client, email, password)
         return user, auth_headers(token)
 
