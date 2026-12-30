@@ -3,10 +3,17 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import Dashboard from './Dashboard';
 import ApiService from '../../services/api';
+import { useNavigate } from 'react-router-dom';
+import { axe, toHaveNoViolations } from 'jest-axe';
 
 // Mock the API service
 jest.mock('../../services/api', () => ({
-  getProjectSummary: jest.fn(),
+  __esModule: true,
+  default: { getProjectSummary: jest.fn() },
+  normalizeApiError: (_error: unknown, fallback?: string) => ({
+    message: fallback || 'Error',
+    fieldErrors: {},
+  }),
 }));
 
 // Mock the AuthContext
@@ -14,7 +21,13 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
+jest.mock('react-router-dom', () => ({
+  useNavigate: jest.fn(),
+}));
+
 import { useAuth } from '../../contexts/AuthContext';
+
+expect.extend(toHaveNoViolations);
 
 // Mock data
 const mockProject = {
@@ -84,6 +97,7 @@ const mockUser = {
 describe('Dashboard Component', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (useNavigate as jest.Mock).mockReturnValue(jest.fn());
     // Mock localStorage
     Object.defineProperty(window, 'localStorage', {
       value: {
@@ -211,5 +225,71 @@ describe('Dashboard Component', () => {
     });
 
     expect(screen.getByText('Real-time analysis of project performance with automated insights and recommendations for improvement.')).toBeInTheDocument();
+  });
+
+  test('auto-refresh is off by default and can be enabled', async () => {
+    (useAuth as jest.Mock).mockReturnValue({
+      user: mockUser,
+      selectedProject: mockProject,
+      loading: false,
+    });
+    (ApiService.getProjectSummary as jest.Mock).mockResolvedValue(mockSummary);
+    render(<Dashboard />);
+    await waitFor(() => expect(screen.getByText('Project Dashboard')).toBeInTheDocument());
+    const toggle = screen.getByRole('checkbox', { name: /auto-refresh dashboard/i });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText(/Last updated:/)).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+  });
+
+  test('KPI cards navigate to filtered list routes', async () => {
+    const navigate = jest.fn();
+    (useNavigate as jest.Mock).mockReturnValue(navigate);
+    (useAuth as jest.Mock).mockReturnValue({
+      user: mockUser,
+      selectedProject: mockProject,
+      loading: false,
+    });
+    (ApiService.getProjectSummary as jest.Mock).mockResolvedValue(mockSummary);
+    render(<Dashboard />);
+    await waitFor(() => expect(screen.getByText('Project Dashboard')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open accepted fit-up inspections' }));
+    expect(navigate).toHaveBeenCalledWith('/structureproject/fitup-inspection?fit_up_result=accepted');
+    fireEvent.click(screen.getByRole('button', { name: 'Open accepted final inspections' }));
+    expect(navigate).toHaveBeenCalledWith('/structureproject/final-inspection?final_result=accepted');
+    fireEvent.click(screen.getByRole('button', { name: 'Open material register' }));
+    expect(navigate).toHaveBeenCalledWith('/structureproject/material-register');
+    fireEvent.click(screen.getByRole('button', { name: 'Open NDT requests' }));
+    expect(navigate).toHaveBeenCalledWith('/structureproject/ndt-requests');
+    fireEvent.click(screen.getByRole('button', { name: 'Open master joint list' }));
+    expect(navigate).toHaveBeenCalledWith('/structureproject/master-joint-list');
+  });
+
+  test('shows a safe error alert when loading fails', async () => {
+    (useAuth as jest.Mock).mockReturnValue({
+      user: mockUser,
+      selectedProject: mockProject,
+      loading: false,
+    });
+    (ApiService.getProjectSummary as jest.Mock).mockRejectedValue(
+      { response: { status: 500, data: { detail: 'Traceback secret' } } }
+    );
+    render(<Dashboard />);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The dashboard could not be loaded.'));
+    expect(screen.queryByText(/Traceback secret/)).not.toBeInTheDocument();
+  });
+
+  test('has no accessibility violations', async () => {
+    (useAuth as jest.Mock).mockReturnValue({
+      user: mockUser,
+      selectedProject: mockProject,
+      loading: false,
+    });
+    (ApiService.getProjectSummary as jest.Mock).mockResolvedValue(mockSummary);
+    const { container } = render(<Dashboard />);
+    await waitFor(() => expect(screen.getByText('Project Dashboard')).toBeInTheDocument());
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

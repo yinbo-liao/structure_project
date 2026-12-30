@@ -52,6 +52,7 @@ interface StructureFinalInspectionType extends FinalInspectionType {
 type NewStructureFinalInspection = Omit<StructureFinalInspectionType, 'id' | 'created_at' | 'fitup'>;
 
 const StructureFinalInspection: React.FC = () => {
+  const searchParams = new URLSearchParams(window.location.search);
   const { selectedProject, canEdit, canDelete } = useAuth();
   const [records, setRecords] = useState<StructureFinalInspectionType[]>([]);
   const [loading, setLoading] = useState(false);
@@ -132,11 +133,11 @@ const StructureFinalInspection: React.FC = () => {
   
   // Search State
   const [search, setSearch] = useState({
-    structure_category: '',
-    draw_no: '',
-    joint_no: '',
-    final_report_no: '',
-    final_result: ''
+    structure_category: searchParams.get('structure_category') || '',
+    draw_no: searchParams.get('draw_no') || '',
+    joint_no: searchParams.get('joint_no') || '',
+    final_report_no: searchParams.get('final_report_no') || '',
+    final_result: searchParams.get('final_result') || ''
   });
   
   // Filter Options

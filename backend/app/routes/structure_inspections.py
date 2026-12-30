@@ -496,14 +496,31 @@ def update_structure_master_joint(
     project = db.query(ProjectModel).filter(ProjectModel.id == joint.project_id).first()
     ensure_project_access(db, current_user, project.id)
 
-    update_data = joint_update if isinstance(joint_update, dict) else joint_update.model_dump(exclude_unset=True)
-    immutable = {"id", "project_id", "created_at"}
+    update_data = dict(joint_update) if isinstance(joint_update, dict) else joint_update.model_dump(exclude_unset=True)
+    from app.utils.optimistic import conflict_detail, extract_expected_version, timestamps_equal
+
+    expected_version = extract_expected_version(update_data)
+    if expected_version is not None and not timestamps_equal(expected_version, joint.updated_at):
+        raise HTTPException(
+            status_code=409,
+            detail=conflict_detail(
+                "This record was modified by someone else. Reload the latest record and try again.",
+                joint,
+                StructureMasterJointSchema,
+            ),
+        )
+    immutable = {"id", "project_id", "created_at", "updated_at", "expected_updated_at"}
+    update_data.pop("expected_updated_at", None)
+    update_data.pop("updated_at", None)
     for k, v in update_data.items():
         if k in immutable:
             continue
         if k == 'inspection_category':
             v = normalize_inspection_category(v)
         setattr(joint, k, v)
+    # Explicit microsecond timestamp so optimistic conflict detection works even
+    # on SQLite where CURRENT_TIMESTAMP has one-second resolution.
+    joint.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(joint)
     return joint
@@ -710,6 +727,30 @@ def upload_structure_master_joint_list(
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error processing file: {str(e) or type(e).__name__}")
+
+@router.post("/structure/master-joint-list/upload/preview")
+def preview_structure_master_joint_list_upload(
+    project_id: int = Query(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(require_editor),
+):
+    """Dry-run master joint CSV/XLSX validation; no database writes (UX-004)."""
+    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    ensure_project_access(db, current_user, project_id)
+    payload = prepare_upload(file)
+    from app.utils.upload_preview import preview_master_joint_list
+
+    try:
+        return preview_master_joint_list(db, project_id, payload.filename, payload.raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Preview failed: {exc}")
 
 # Structure Material Register Routes
 @router.get("/structure/material-register", response_model=List[StructureMaterialRegisterSchema])
@@ -1022,6 +1063,31 @@ def upload_structure_material_register(
         raise HTTPException(status_code=400, detail=f"Failed to save materials: {str(e)}")
     
     return {"created": created_count, "updated": updated_count, "errors": errors or None}
+
+@router.post("/structure/material-register/upload/preview")
+def preview_structure_material_register_upload(
+    project_id: int = Query(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(require_editor),
+):
+    """Dry-run material register CSV/XLSX validation; no database writes (UX-004)."""
+    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    ensure_project_access(db, current_user, project.id)
+    payload = prepare_upload(file)
+    from app.utils.upload_preview import preview_material_register
+
+    try:
+        return preview_material_register(db, project_id, payload.filename, payload.raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Preview failed: {exc}")
+
 @router.put("/structure/material-register/{material_id}", response_model=StructureMaterialRegisterSchema)
 def update_structure_material_register(
     material_id: int,
@@ -1035,6 +1101,19 @@ def update_structure_material_register(
     project = db.query(ProjectModel).filter(ProjectModel.id == rec.project_id).first()
     ensure_project_access(db, current_user, project.id)
     
+    from app.utils.optimistic import conflict_detail, extract_expected_version, timestamps_equal
+
+    expected_version = extract_expected_version(payload)
+    if expected_version is not None and not timestamps_equal(expected_version, rec.updated_at):
+        raise HTTPException(
+            status_code=409,
+            detail=conflict_detail(
+                "This record was modified by someone else. Reload the latest record and try again.",
+                rec,
+                StructureMaterialRegisterSchema,
+            ),
+        )
+
     # Validate structure category if provided in payload (accept "Type-I", "TYPE I", "type 1", ...)
     allowed_structure_categories = ['type-I', 'type-II', 'type-III', 'Special']
     if 'structure_category' in payload and payload['structure_category']:
@@ -1047,7 +1126,7 @@ def update_structure_material_register(
             )
     
     # Exclude read-only fields
-    excluded_fields = {'id', 'project_id', 'created_at', 'updated_at', 'created_by', 'updated_by'}
+    excluded_fields = {'id', 'project_id', 'created_at', 'updated_at', 'expected_updated_at', 'created_by', 'updated_by'}
     
     for k, v in payload.items():
         if k in excluded_fields:
@@ -1059,6 +1138,7 @@ def update_structure_material_register(
         
         if hasattr(rec, k):
             setattr(rec, k, v)
+    rec.updated_at = datetime.utcnow()
     
     try:
         db.commit()

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Box,
   Grid,
@@ -15,7 +16,10 @@ import {
   TableHead,
   TableRow,
   TableCell,
-  TableBody
+  TableBody,
+  Switch,
+  FormControlLabel,
+  Alert
 } from '@mui/material';
 import {
   Engineering,
@@ -30,7 +34,7 @@ import {
 } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import { ProjectSummary } from '../../types';
-import ApiService from '../../services/api';
+import ApiService, { normalizeApiError } from '../../services/api';
 
 
 // Utility function to format percentages with 2 decimal places
@@ -46,11 +50,32 @@ interface KPICardProps {
   icon: React.ReactNode;
   color: 'primary' | 'secondary' | 'success' | 'warning' | 'error' | 'info';
   trend?: number;
+  onClick?: () => void;
+  ariaLabel?: string;
 }
 
-const KPICard: React.FC<KPICardProps> = ({ title, value, subtitle, icon, color, trend }) => {
+const KPICard: React.FC<KPICardProps> = ({ title, value, subtitle, icon, color, trend, onClick, ariaLabel }) => {
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (!onClick) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onClick();
+    }
+  };
   return (
-    <Card sx={{ height: '100%', position: 'relative' }}>
+    <Card
+      sx={{
+        height: '100%',
+        position: 'relative',
+        cursor: onClick ? 'pointer' : 'default',
+        '&:focus-visible': { outline: '3px solid', outlineColor: 'primary.main', outlineOffset: 2 },
+      }}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      aria-label={ariaLabel}
+      onClick={onClick}
+      onKeyDown={handleKeyDown}
+    >
       <CardContent>
         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2 }}>
           <Box sx={{ color: `${color}.main` }}>
@@ -82,35 +107,41 @@ const KPICard: React.FC<KPICardProps> = ({ title, value, subtitle, icon, color, 
 };
 
 const Dashboard: React.FC = () => {
+  const navigate = useNavigate();
   const { selectedProject } = useAuth();
   const [summary, setSummary] = useState<ProjectSummary | null>(null);
   const [loading, setLoading] = useState(true);
-  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(false);
 
   useEffect(() => {
     if (selectedProject) {
       fetchProjectSummary();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedProject]);
 
   useEffect(() => {
-    if (!selectedProject) return;
+    if (!selectedProject || !autoRefresh) return;
     const id = setInterval(() => {
       fetchProjectSummary();
-    }, 10000);
+    }, 30000);
     return () => clearInterval(id);
-  }, [selectedProject]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedProject, autoRefresh]);
 
   const fetchProjectSummary = async () => {
     if (!selectedProject) return;
 
     try {
       setLoading(true);
+      setLoadError(null);
       const data = await ApiService.getProjectSummary(selectedProject.id);
       setSummary(data);
       setLastUpdated(new Date());
     } catch (error) {
-      console.error('Error fetching project summary:', error);
+      setLoadError(normalizeApiError(error, 'The dashboard could not be loaded.').message);
     } finally {
       setLoading(false);
     }
@@ -125,7 +156,7 @@ const Dashboard: React.FC = () => {
       <Container maxWidth="lg">
         <Box sx={{ textAlign: 'center', mt: 8 }}>
           <Engineering sx={{ fontSize: 80, color: 'text.secondary', mb: 2 }} />
-          <Typography variant="h6" gutterBottom>
+          <Typography variant="h6" component="h2" gutterBottom>
             No Project Selected
           </Typography>
           <Typography variant="body2" color="text.secondary">
@@ -140,7 +171,7 @@ const Dashboard: React.FC = () => {
     return (
       <Container maxWidth="lg">
         <Box sx={{ mt: 4 }}>
-          <LinearProgress />
+          <LinearProgress aria-label="Loading dashboard" />
           <Typography variant="body2" sx={{ mt: 2, textAlign: 'center' }}>
             Loading dashboard...
           </Typography>
@@ -160,20 +191,40 @@ const Dashboard: React.FC = () => {
             <Typography variant="h4" component="h1" gutterBottom>
               Project Dashboard
             </Typography>
-            <Typography variant="subtitle1" color="text.secondary">
+            <Typography variant="subtitle1" component="p" color="text.secondary">
               {selectedProject.name} ({selectedProject.code})
             </Typography>
           </Box>
-          <Tooltip title="Refresh Dashboard">
-            <IconButton onClick={handleRefresh} disabled={loading}>
-              <Refresh />
-            </IconButton>
-          </Tooltip>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={autoRefresh}
+                  onChange={(event) => setAutoRefresh(event.target.checked)}
+                  inputProps={{ 'aria-label': 'Auto-refresh dashboard' }}
+                />
+              }
+              label="Auto-refresh (30s)"
+            />
+            <Tooltip title="Refresh Dashboard">
+              <IconButton
+                aria-label="Refresh dashboard"
+                onClick={handleRefresh}
+                disabled={loading}
+              >
+                <Refresh />
+              </IconButton>
+            </Tooltip>
+          </Box>
         </Box>
-        
-        <Typography variant="caption" color="text.secondary">
-          Last updated: {lastUpdated.toLocaleString()}
+        <Typography variant="caption" color="text.secondary" aria-live="polite">
+          Last updated: {lastUpdated ? lastUpdated.toLocaleString() : 'Not loaded yet'}
         </Typography>
+        {loadError && (
+          <Alert severity="warning" sx={{ mt: 2 }} onClose={() => setLoadError(null)}>
+            {loadError}
+          </Alert>
+        )}
       </Box>
 
       {/* Key Performance Indicators - Optimized for PC */}
@@ -184,6 +235,8 @@ const Dashboard: React.FC = () => {
             value={summary?.total_joints || 0}
             icon={<Assignment sx={{ fontSize: 36 }} />}
             color="primary"
+            ariaLabel="Open master joint list"
+            onClick={() => navigate('/structureproject/master-joint-list')}
           />
         </Grid>
         <Grid item xs={12} sm={6} md={3} lg={2.4}>
@@ -194,6 +247,8 @@ const Dashboard: React.FC = () => {
             icon={<Assignment sx={{ fontSize: 36 }} />}
             color="success"
             trend={fitupProgress}
+            ariaLabel="Open accepted fit-up inspections"
+            onClick={() => navigate('/structureproject/fitup-inspection?fit_up_result=accepted')}
           />
         </Grid>
         <Grid item xs={12} sm={6} md={3} lg={2.4}>
@@ -204,6 +259,8 @@ const Dashboard: React.FC = () => {
             icon={<Checklist sx={{ fontSize: 36 }} />}
             color="info"
             trend={finalProgress}
+            ariaLabel="Open accepted final inspections"
+            onClick={() => navigate('/structureproject/final-inspection?final_result=accepted')}
           />
         </Grid>
         <Grid item xs={12} sm={6} md={3} lg={2.4}>
@@ -213,6 +270,8 @@ const Dashboard: React.FC = () => {
             subtitle={`${summary?.material_inspected || 0} inspected`}
             icon={<Inventory sx={{ fontSize: 36 }} />}
             color="warning"
+            ariaLabel="Open material register"
+            onClick={() => navigate('/structureproject/material-register')}
           />
         </Grid>
         <Grid item xs={12} sm={6} md={3} lg={2.4}>
@@ -222,6 +281,8 @@ const Dashboard: React.FC = () => {
             subtitle={`${summary?.ndt_requests_pending || 0} pending`}
             icon={<RequestQuote sx={{ fontSize: 36 }} />}
             color="secondary"
+            ariaLabel="Open NDT requests"
+            onClick={() => navigate('/structureproject/ndt-requests')}
           />
         </Grid>
       </Grid>
@@ -230,7 +291,7 @@ const Dashboard: React.FC = () => {
       <Grid container spacing={3} sx={{ mb: 4 }}>
         <Grid item xs={12} md={8}>
           <Paper sx={{ p: 3, height: '100%' }}>
-            <Typography variant="h6" gutterBottom>
+            <Typography variant="h6" component="h2" gutterBottom>
               Project Progress Overview
             </Typography>
             <Grid container spacing={3}>
@@ -245,6 +306,7 @@ const Dashboard: React.FC = () => {
                     </Typography>
                   </Box>
                   <LinearProgress
+                    aria-label="Fit-up progress"
                     variant="determinate"
                     value={fitupProgress}
                     color="primary"
@@ -266,6 +328,7 @@ const Dashboard: React.FC = () => {
                     </Typography>
                   </Box>
                   <LinearProgress
+                    aria-label="Final inspection progress"
                     variant="determinate"
                     value={finalProgress}
                     color="secondary"
@@ -287,6 +350,7 @@ const Dashboard: React.FC = () => {
                     </Typography>
                   </Box>
                   <LinearProgress
+                    aria-label="Material inspection progress"
                     variant="determinate"
                     value={summary?.material_used ? ((summary?.material_inspected || 0) / summary.material_used) * 100 : 0}
                     color="warning"
@@ -308,6 +372,7 @@ const Dashboard: React.FC = () => {
                     </Typography>
                   </Box>
                   <LinearProgress
+                    aria-label="NDT completion progress"
                     variant="determinate"
                     value={summary?.ndt_requests_total ? ((summary?.ndt_done || 0) / summary.ndt_requests_total) * 100 : 0}
                     color="info"
@@ -323,7 +388,7 @@ const Dashboard: React.FC = () => {
         </Grid>
         <Grid item xs={12} md={4}>
           <Paper sx={{ p: 3, height: '100%' }}>
-            <Typography variant="h6" gutterBottom>
+            <Typography variant="h6" component="h2" gutterBottom>
               Quick Stats
             </Typography>
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -331,7 +396,7 @@ const Dashboard: React.FC = () => {
                 <Typography variant="body2" color="text.secondary">
                   Material Rejected
                 </Typography>
-                <Typography variant="h5" color="error.main" fontWeight="bold">
+                <Typography variant="h5" component="p" color="error.main" fontWeight="bold">
                   {summary?.material_rejected || 0}
                 </Typography>
               </Box>
@@ -339,7 +404,7 @@ const Dashboard: React.FC = () => {
                 <Typography variant="body2" color="text.secondary">
                   Missing from Fit-up
                 </Typography>
-                <Typography variant="h5" color="warning.main" fontWeight="bold">
+                <Typography variant="h5" component="p" color="warning.main" fontWeight="bold">
                   {summary?.material_missing_from_fitup || 0}
                 </Typography>
               </Box>
@@ -347,7 +412,7 @@ const Dashboard: React.FC = () => {
                 <Typography variant="body2" color="text.secondary">
                   NDT Approved
                 </Typography>
-                <Typography variant="h5" color="success.main" fontWeight="bold">
+                <Typography variant="h5" component="p" color="success.main" fontWeight="bold">
                   {summary?.ndt_requests_approved || 0}
                 </Typography>
               </Box>
@@ -355,7 +420,7 @@ const Dashboard: React.FC = () => {
                 <Typography variant="body2" color="text.secondary">
                   Project Type
                 </Typography>
-                <Typography variant="h6" color="primary.main" fontWeight="bold">
+                <Typography variant="h6" component="h2" color="primary.main" fontWeight="bold">
                   {selectedProject?.project_type === 'structure' ? 'Structure' : 'Pipe'}
                 </Typography>
               </Box>
@@ -372,7 +437,7 @@ const Dashboard: React.FC = () => {
             <CardContent>
               <Box sx={{ display: 'flex', alignItems: 'center', mb: 3 }}>
                 <Inventory sx={{ mr: 1.5, color: 'warning.main', fontSize: 28 }} />
-                <Typography variant="h6" fontWeight="600">
+                <Typography variant="h6" component="h2" fontWeight="600">
                   Material Management
                 </Typography>
               </Box>
@@ -382,7 +447,7 @@ const Dashboard: React.FC = () => {
                     <Typography variant="body2" color="text.secondary" gutterBottom>
                       Used
                     </Typography>
-                    <Typography variant="h4" fontWeight="bold" color="warning.main">
+                    <Typography variant="h4" component="p" fontWeight="bold" color="warning.main">
                       {summary?.material_used || 0}
                     </Typography>
                   </Box>
@@ -392,7 +457,7 @@ const Dashboard: React.FC = () => {
                     <Typography variant="body2" color="text.secondary" gutterBottom>
                       Inspected
                     </Typography>
-                    <Typography variant="h4" fontWeight="bold" color="success.main">
+                    <Typography variant="h4" component="p" fontWeight="bold" color="success.main">
                       {summary?.material_inspected || 0}
                     </Typography>
                   </Box>
@@ -402,7 +467,7 @@ const Dashboard: React.FC = () => {
                     <Typography variant="body2" color="text.secondary" gutterBottom>
                       Pending
                     </Typography>
-                    <Typography variant="h4" fontWeight="bold" color="error.main">
+                    <Typography variant="h4" component="p" fontWeight="bold" color="error.main">
                       {summary?.material_pending_inspection || 0}
                     </Typography>
                   </Box>
@@ -412,7 +477,7 @@ const Dashboard: React.FC = () => {
                     <Typography variant="body2" color="text.secondary" gutterBottom>
                       Rejected
                     </Typography>
-                    <Typography variant="h4" fontWeight="bold" color="error.main">
+                    <Typography variant="h4" component="p" fontWeight="bold" color="error.main">
                       {summary?.material_rejected || 0}
                     </Typography>
                   </Box>
@@ -435,7 +500,7 @@ const Dashboard: React.FC = () => {
             <CardContent>
               <Box sx={{ display: 'flex', alignItems: 'center', mb: 3 }}>
                 <RequestQuote sx={{ mr: 1.5, color: 'info.main', fontSize: 28 }} />
-                <Typography variant="h6" fontWeight="600">
+                <Typography variant="h6" component="h2" fontWeight="600">
                   NDT Management
                 </Typography>
               </Box>
@@ -445,7 +510,7 @@ const Dashboard: React.FC = () => {
                     <Typography variant="body2" color="text.secondary" gutterBottom>
                       Total
                     </Typography>
-                    <Typography variant="h4" fontWeight="bold" color="info.main">
+                    <Typography variant="h4" component="p" fontWeight="bold" color="info.main">
                       {summary?.ndt_requests_total || 0}
                     </Typography>
                   </Box>
@@ -455,7 +520,7 @@ const Dashboard: React.FC = () => {
                     <Typography variant="body2" color="text.secondary" gutterBottom>
                       Pending
                     </Typography>
-                    <Typography variant="h4" fontWeight="bold" color="warning.main">
+                    <Typography variant="h4" component="p" fontWeight="bold" color="warning.main">
                       {summary?.ndt_requests_pending || 0}
                     </Typography>
                   </Box>
@@ -465,7 +530,7 @@ const Dashboard: React.FC = () => {
                     <Typography variant="body2" color="text.secondary" gutterBottom>
                       Approved
                     </Typography>
-                    <Typography variant="h4" fontWeight="bold" color="success.main">
+                    <Typography variant="h4" component="p" fontWeight="bold" color="success.main">
                       {summary?.ndt_requests_approved || 0}
                     </Typography>
                   </Box>
@@ -475,7 +540,7 @@ const Dashboard: React.FC = () => {
                     <Typography variant="body2" color="text.secondary" gutterBottom>
                       Done
                     </Typography>
-                    <Typography variant="h4" fontWeight="bold" color="primary.main">
+                    <Typography variant="h4" component="p" fontWeight="bold" color="primary.main">
                       {summary?.ndt_done || 0}
                     </Typography>
                   </Box>
@@ -498,7 +563,7 @@ const Dashboard: React.FC = () => {
             <CardContent>
               <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
                 <TrendingUp sx={{ mr: 1, color: 'success.main' }} />
-                <Typography variant="h6">
+                <Typography variant="h6" component="h2">
                   Weld Quality
                 </Typography>
               </Box>
@@ -520,7 +585,7 @@ const Dashboard: React.FC = () => {
                         <Typography variant="body2" color="text.secondary">
                           RT/UT Accept Length
                         </Typography>
-                        <Typography variant="h5" fontWeight="bold" color="success.main">
+                        <Typography variant="h5" component="p" fontWeight="bold" color="success.main">
                           {g1.acc.toFixed(1)} mm
                         </Typography>
                         <Typography variant="caption" color="text.secondary">
@@ -529,16 +594,17 @@ const Dashboard: React.FC = () => {
                         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
                           RT/UT Reject Length
                         </Typography>
-                        <Typography variant="h6" fontWeight="bold" color="error.main">
+                        <Typography variant="h6" component="h2" fontWeight="bold" color="error.main">
                           {g1.rej.toFixed(1)} mm
                         </Typography>
                         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
                           RT/UT Success Rate
                         </Typography>
-                        <Typography variant="h5" fontWeight="bold" color="primary">
+                        <Typography variant="h5" component="p" fontWeight="bold" color="primary">
                           {formatPercentage(g1.rate)}%
                         </Typography>
                         <LinearProgress
+                          aria-label="RT/UT success rate"
                           variant="determinate"
                           value={g1.rate}
                           color={g1.rate >= 95 ? 'success' : g1.rate >= 90 ? 'warning' : 'error'}
@@ -549,7 +615,7 @@ const Dashboard: React.FC = () => {
                         <Typography variant="body2" color="text.secondary">
                           PT/MPI Accept Length
                         </Typography>
-                        <Typography variant="h5" fontWeight="bold" color="success.main">
+                        <Typography variant="h5" component="p" fontWeight="bold" color="success.main">
                           {g2.acc.toFixed(1)} mm
                         </Typography>
                         <Typography variant="caption" color="text.secondary">
@@ -558,16 +624,17 @@ const Dashboard: React.FC = () => {
                         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
                           PT/MPI Reject Length
                         </Typography>
-                        <Typography variant="h6" fontWeight="bold" color="error.main">
+                        <Typography variant="h6" component="h2" fontWeight="bold" color="error.main">
                           {g2.rej.toFixed(1)} mm
                         </Typography>
                         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
                           PT/MPI Success Rate
                         </Typography>
-                        <Typography variant="h5" fontWeight="bold" color="primary">
+                        <Typography variant="h5" component="p" fontWeight="bold" color="primary">
                           {formatPercentage(g2.rate)}%
                         </Typography>
                         <LinearProgress
+                          aria-label="PT/MPI success rate"
                           variant="determinate"
                           value={g2.rate}
                           color={g2.rate >= 95 ? 'success' : g2.rate >= 90 ? 'warning' : 'error'}
@@ -580,7 +647,7 @@ const Dashboard: React.FC = () => {
               </Grid>
 
               <Box sx={{ mt: 3 }}>
-                <Typography variant="subtitle1" sx={{ mb: 1 }}>
+                <Typography variant="subtitle1" component="p" sx={{ mb: 1 }}>
                   Weld Quality Summary (Grouped)
                 </Typography>
                 <Table>
@@ -631,7 +698,7 @@ const Dashboard: React.FC = () => {
               
 
               <Box sx={{ mt: 4 }}>
-                <Typography variant="subtitle1" sx={{ mb: 1 }}>
+                <Typography variant="subtitle1" component="p" sx={{ mb: 1 }}>
                   FT & PMI Results (by joints)
                 </Typography>
                 <Table>
@@ -672,7 +739,7 @@ const Dashboard: React.FC = () => {
             <CardContent>
               <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
                 <Assessment sx={{ mr: 1, color: 'secondary.main' }} />
-                <Typography variant="h6">
+                <Typography variant="h6" component="h2">
                   Welder Performance (Top 10 Reject Rate)
                 </Typography>
               </Box>
@@ -721,7 +788,7 @@ const Dashboard: React.FC = () => {
         <Paper sx={{ p: 3, bgcolor: 'primary.light', color: 'primary.contrastText' }}>
           <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
             <AutoAwesome sx={{ mr: 1 }} />
-            <Typography variant="h6">
+            <Typography variant="h6" component="h2">
               AI Insights & Recommendations
             </Typography>
           </Box>

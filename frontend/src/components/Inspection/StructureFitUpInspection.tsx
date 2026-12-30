@@ -44,6 +44,7 @@ type NewFitUpInspection = Omit<FitUpInspectionType, 'id' | 'project_id' | 'creat
 };
 
 const StructureFitUpInspection: React.FC = () => {
+  const searchParams = new URLSearchParams(window.location.search);
   const { selectedProject, user, canEdit, canDelete, isAdmin } = useAuth();
   const [records, setRecords] = useState<FitUpInspectionType[]>([]);
   const [finalFitupIds, setFinalFitupIds] = useState<Set<number>>(new Set());
@@ -89,11 +90,11 @@ const StructureFitUpInspection: React.FC = () => {
     block_no: ''
   });
   const [search, setSearch] = useState({
-    draw_no: '',
-    joint_no: '',
-    piece_mark: '',
-    fit_up_report_no: '',
-    fit_up_result: ''
+    draw_no: searchParams.get('draw_no') || '',
+    joint_no: searchParams.get('joint_no') || '',
+    piece_mark: searchParams.get('piece_mark') || '',
+    fit_up_report_no: searchParams.get('fit_up_report_no') || '',
+    fit_up_result: searchParams.get('fit_up_result') || ''
   });
   const [filterOptions, setFilterOptions] = useState<{ fit_up_result: string[] }>({
     fit_up_result: []

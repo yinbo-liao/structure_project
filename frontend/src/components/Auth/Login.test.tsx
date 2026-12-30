@@ -43,6 +43,28 @@ describe('Login lockout messages', () => {
     );
   });
 
+  test('maps a 422 field validation error inline and hides raw server details', async () => {
+    const login = jest.fn().mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 422,
+        data: {
+          detail: [
+            { loc: ['body', 'email'], msg: 'Enter a valid email address', type: 'value_error' },
+          ],
+        },
+      },
+    });
+    (useAuth as jest.Mock).mockReturnValue({ login });
+    render(<Login />);
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'user@example.test' } });
+    fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'pw' } });
+    fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+    expect(await screen.findByText('Enter a valid email address')).toBeInTheDocument();
+    expect(screen.getByText('Please correct the highlighted fields.')).toBeInTheDocument();
+    expect(screen.queryByText(/value_error/)).not.toBeInTheDocument();
+  });
+
   test('shows the suspension message while the account is locked', async () => {
     const login = jest.fn().mockRejectedValue(
       new Error('Account suspended after 3 failed login attempts. Try again after 2026-10-25 08:25 UTC.')

@@ -48,9 +48,12 @@ X-Page-Sort: -updated_at,id
 
 `ApiService.getPaginated(url, params)` reads `X-Total-Count`; page helpers exist for fit-up and
 final inspections. Material Register, Master Joint List, WPS, Welder, Fit-up and Final screens
-use server pagination/filtering with debounced filters resetting to page 1. NDT Requests and
-NDT Status currently merge several endpoints client-side; the pagination/filter contract is
-available for a future merge-endpoint migration (tracked under UX-001).
+use server pagination/filtering with debounced filters resetting to page 1. Fit-up, Final and
+Material initialize their filters from URL query parameters (`fit_up_result`, `final_result`,
+`inspection_status`, etc.) so Dashboard KPI cards can deep-link to filtered lists (UX-006).
+NDT Requests and NDT Status currently merge several endpoints client-side; the
+pagination/filter contract is available for a future merge-endpoint migration (tracked under
+UX-001).
 
 ## Verification
 

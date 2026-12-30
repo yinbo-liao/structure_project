@@ -22,9 +22,10 @@ import { Add, Refresh, Search, Clear, Download } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import EditableTable, { Column } from '../Common/EditableTable';
 import { EmptyState, ErrorState, ReadOnlyBanner } from '../Common/AsyncState';
+import UploadPreviewDialog from '../Common/UploadPreviewDialog';
 import { useAsyncData } from '../../hooks/useAsyncData';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
-import ApiService from '../../services/api';
+import ApiService, { getApiErrorMessage, UploadPreviewResult } from '../../services/api';
 import { MaterialRegister as MaterialRegisterType } from '../../types';
 
 type ExportColumn = { key: keyof MaterialRegisterType; label: string; format?: (value: any) => string };
@@ -60,18 +61,24 @@ const EXPORT_COLUMNS: ExportColumn[] = [
 const csvCell = (value: any) => `"${String(value ?? '').replace(/"/g, '""')}"`;
 
 const MaterialRegister: React.FC = () => {
+  const searchParams = new URLSearchParams(window.location.search);
   const { selectedProject, canEdit, canDelete } = useAuth();
   const [exporting, setExporting] = useState(false);
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState('');
   const [messageSeverity, setMessageSeverity] = useState<'success' | 'warning' | 'error'>('success');
   const [uploading, setUploading] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [preview, setPreview] = useState<UploadPreviewResult | null>(null);
+  const [previewFile, setPreviewFile] = useState<File | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   // Search states
-  const [searchPieceMarkNo, setSearchPieceMarkNo] = useState('');
-  const [searchMaterialType, setSearchMaterialType] = useState('');
-  const [searchHeatNo, setSearchHeatNo] = useState('');
-  const [searchStatus, setSearchStatus] = useState('');
+  const [searchPieceMarkNo, setSearchPieceMarkNo] = useState(searchParams.get('piece_mark_no') || '');
+  const [searchMaterialType, setSearchMaterialType] = useState(searchParams.get('material_type') || '');
+  const [searchHeatNo, setSearchHeatNo] = useState(searchParams.get('heat_no') || '');
+  const [searchStatus, setSearchStatus] = useState(searchParams.get('inspection_status') || '');
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(50);
 
@@ -269,6 +276,50 @@ const MaterialRegister: React.FC = () => {
     }
   };
 
+  const handlePreviewMaterialFile = async (file: File) => {
+    if (!selectedProject) return;
+    try {
+      setPreviewing(true);
+      setPreviewError(null);
+      const result = await ApiService.previewMaterialRegisterUpload(selectedProject.id, file);
+      setPreview(result);
+      setPreviewFile(file);
+      setPreviewOpen(true);
+    } catch (err: any) {
+      setMessage(getApiErrorMessage(err, 'Preview failed'));
+      setMessageSeverity('error');
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  const handleCommitMaterialPreview = async () => {
+    if (!selectedProject || !previewFile) return;
+    try {
+      setUploading(true);
+      setPreviewError(null);
+      const res = await ApiService.uploadMaterialRegister(selectedProject.id, previewFile);
+      const created = res.created || 0;
+      const updated = res.updated || 0;
+      const errors = Array.isArray(res.errors) ? res.errors : [];
+      if (errors.length > 0) {
+        setMessage(`Processed: created ${created}, updated ${updated} • errors ${errors.length} (e.g., ${errors.slice(0, 3).join(' | ')})`);
+        setMessageSeverity('warning');
+      } else {
+        setMessage(`Processed: created ${created}, updated ${updated}`);
+        setMessageSeverity('success');
+      }
+      setPreviewOpen(false);
+      setPreview(null);
+      setPreviewFile(null);
+      fetchMaterials();
+    } catch (err: any) {
+      setPreviewError(getApiErrorMessage(err, 'Upload failed'));
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const handleUpdate = async (id: number, data: any) => {
     await ApiService.updateMaterialRegister(selectedProject!.id, id, data);
     fetchMaterials();
@@ -351,39 +402,19 @@ const MaterialRegister: React.FC = () => {
             <Button
               variant="outlined"
               component="label"
-              disabled={uploading}
+              disabled={uploading || previewing}
             >
-              Upload CSV/XLSX
+              {previewing ? 'Preparing preview...' : 'Upload CSV/XLSX'}
               <input
                 hidden
                 type="file"
                 accept=".csv,.xlsx,.xls"
+                aria-label="Upload material register CSV or Excel file"
                 onChange={async (e) => {
-                  if (!selectedProject) return;
                   const file = e.target.files?.[0];
+                  e.target.value = '';
                   if (!file) return;
-                  try {
-                    setUploading(true);
-                    const res = await ApiService.uploadMaterialRegister(selectedProject!.id, file);
-                    const created = res.created || 0;
-                    const updated = res.updated || 0;
-                    const errors = Array.isArray(res.errors) ? res.errors : [];
-                    if (errors.length > 0) {
-                      setMessage(`Processed: created ${created}, updated ${updated} • errors ${errors.length} (e.g., ${errors.slice(0, 3).join(' | ')})`);
-                      setMessageSeverity('warning');
-                    } else {
-                      setMessage(`Processed: created ${created}, updated ${updated}`);
-                      setMessageSeverity('success');
-                    }
-                    fetchMaterials();
-                  } catch (err: any) {
-                    const errorMessage = getErrorMessage(err, 'Upload failed');
-                    setMessage(errorMessage);
-                    setMessageSeverity('error');
-                  } finally {
-                    setUploading(false);
-                    e.target.value = '';
-                  }
+                  await handlePreviewMaterialFile(file);
                 }}
               />
             </Button>
@@ -633,6 +664,19 @@ const MaterialRegister: React.FC = () => {
           </DialogActions>
         </form>
       </Dialog>
+      <UploadPreviewDialog
+        open={previewOpen}
+        preview={preview}
+        committing={uploading}
+        error={previewError}
+        onClose={() => {
+          if (!uploading) {
+            setPreviewOpen(false);
+            setPreviewError(null);
+          }
+        }}
+        onCommit={handleCommitMaterialPreview}
+      />
     </Container>
   );
 };

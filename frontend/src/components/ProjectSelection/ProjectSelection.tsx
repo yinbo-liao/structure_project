@@ -270,7 +270,7 @@ const ProjectSelection: React.FC = () => {
               <Typography variant="h4" component="h1" gutterBottom>
                 Select Project
               </Typography>
-              <Typography variant="subtitle1" color="textSecondary">
+              <Typography variant="subtitle1" component="p" color="textSecondary">
                 Choose a project to start data management
               </Typography>
             </Box>
@@ -383,14 +383,16 @@ const ProjectSelection: React.FC = () => {
                   </Button>
                   <Button 
                     variant="outlined"
+                    aria-label={`View summary for ${project.name}`}
                     onClick={() => handleViewSummary(project)}
                     disabled={!summary}
                   >
-                    <Summarize />
+                    <Summarize aria-hidden />
                   </Button>
                   {user?.role === 'admin' && (
                     <Button
                       variant="outlined"
+                      aria-label={`Assign users to ${project.name}`}
                       onClick={() => openAssignDialog(project)}
                     >
                       Assign

@@ -80,6 +80,105 @@ axios.interceptors.response.use(
   }
 );
 
+export interface UploadPreviewError {
+  row: number;
+  field: string;
+  message: string;
+}
+
+export interface UploadPreviewResult {
+  upload_type: string;
+  dry_run: boolean;
+  filename: string;
+  total_rows: number;
+  valid_rows: number;
+  invalid_rows: number;
+  summary: { create: number; update: number; invalid: number };
+  rows_preview: Array<{
+    row: number;
+    action: string;
+    piece_mark_no?: string | null;
+    joint_no?: string | null;
+    messages?: string[];
+  }>;
+  errors: UploadPreviewError[];
+  error_csv: string;
+  policy: string;
+}
+
+export interface NormalizedApiError {
+  status?: number;
+  message: string;
+  fieldErrors: Record<string, string>;
+  currentRecord?: any;
+}
+
+/**
+ * Normalize FastAPI/axios errors into a safe user-facing shape (UX-003).
+ *
+ * - 422 detail arrays become a field -> message map plus a summary message.
+ * - 409 detail objects expose the current record for conflict handling.
+ * - 403/500/network errors get stable wording; raw stack traces/exception
+ *   strings are never returned to the UI.
+ */
+export function normalizeApiError(
+  error: unknown,
+  fallback = 'The request could not be completed. Please try again.'
+): NormalizedApiError {
+  const err = error as any;
+  const response = err?.response;
+  const status: number | undefined = response?.status;
+  const data = response?.data;
+  const detail = data?.detail ?? data?.message;
+  const fieldErrors: Record<string, string> = {};
+  let message = '';
+  let currentRecord: any;
+
+  if (status === 422 && Array.isArray(detail)) {
+    for (const item of detail) {
+      const loc = Array.isArray(item?.loc) ? item.loc : [];
+      const field = [...loc].reverse().find(
+        (part: unknown) => typeof part === 'string' && part !== 'body'
+      ) as string | undefined;
+      const msg = typeof item?.msg === 'string' ? item.msg : 'Invalid value';
+      if (field) fieldErrors[field] = msg;
+    }
+    message = 'Please correct the highlighted fields.';
+  } else if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+    if (typeof detail.message === 'string' && detail.message.trim()) {
+      message = detail.message;
+    }
+    if (detail.current_record !== undefined) {
+      currentRecord = detail.current_record;
+    }
+    if (detail.field_errors && typeof detail.field_errors === 'object') {
+      for (const [field, value] of Object.entries(detail.field_errors)) {
+        if (typeof value === 'string') fieldErrors[field] = value;
+      }
+    }
+  } else if (typeof detail === 'string' && detail.trim()) {
+    message = detail;
+  }
+
+  if (status === 403 && !message) {
+    message = 'You do not have permission to perform this action.';
+  } else if (status === 404 && !message) {
+    message = 'The requested record was not found.';
+  } else if (status === 409 && !message) {
+    message = 'This record was modified by someone else. Reload and try again.';
+  } else if (status !== undefined && status >= 500) {
+    message = 'The server could not complete the request. Please try again.';
+  } else if (!response && !message && error) {
+    message = 'Unable to reach the server. Check your connection and try again.';
+  }
+  if (!message) message = fallback;
+  return { status, message, fieldErrors, currentRecord };
+}
+
+export function getApiErrorMessage(error: unknown, fallback?: string): string {
+  return normalizeApiError(error, fallback).message;
+}
+
 export class ApiService {
   /** List helper exposing additive ``X-Total-Count`` pagination metadata. */
   static async getPaginated<T>(
@@ -243,6 +342,15 @@ export class ApiService {
     return response.data;
   }
 
+  static async previewMasterJointListUpload(projectId: number, file: File): Promise<UploadPreviewResult> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await axios.post(`/structure/master-joint-list/upload/preview?project_id=${projectId}`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  }
+
   // =========================================================================
   // Material Register
   // =========================================================================
@@ -281,6 +389,15 @@ export class ApiService {
     const formData = new FormData();
     formData.append('file', file);
     const response = await axios.post(`/structure/material-register/upload?project_id=${projectId}`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  }
+
+  static async previewMaterialRegisterUpload(projectId: number, file: File): Promise<UploadPreviewResult> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await axios.post(`/structure/material-register/upload/preview?project_id=${projectId}`, formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return response.data;

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { normalizeApiError } from '../services/api';
 
 /**
  * Small typed data-fetching hook.
@@ -26,13 +27,8 @@ export interface AsyncDataResult<T> {
   setData: React.Dispatch<React.SetStateAction<T | null>>;
 }
 
-const defaultErrorMessage = (error: unknown): string => {
-  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response
-    ?.data?.detail;
-  if (typeof detail === 'string' && detail.trim()) return detail;
-  if (error instanceof Error && error.message) return error.message;
-  return 'The data could not be loaded. Please try again.';
-};
+const defaultErrorMessage = (error: unknown): string =>
+  normalizeApiError(error, 'The data could not be loaded. Please try again.').message;
 
 export function useAsyncData<T>(
   loader: (signal: AbortSignal) => Promise<T>,

@@ -20,10 +20,10 @@ A comprehensive digital inspection management system designed for fabrication pr
 > [`docs/wave-b-security-report.md`](docs/wave-b-security-report.md),
 > [`docs/performance-baseline.md`](docs/performance-baseline.md) /
 > [`docs/web-development-improvement-plan.md`](docs/web-development-improvement-plan.md).
-> Verified baseline (2026-12-30, after Wave D): full `qa_gate --profile full --run` PASS,
-> 277 backend tests at 71.1% coverage, 21 QA-script self-tests + 17 plugin stub tests + real
-> Cordis integration, 63-case offline AI/RAG eval, 8/8 seeded Playwright E2E,
-> bundle/API/PostgreSQL load and EXPLAIN budgets pass; backup/restore drill PASS.
+> Verified baseline (2026-12-30, after Wave E): full `qa_gate --profile full --run` PASS,
+> 282 backend tests at 71.6% coverage, 21 QA-script self-tests + 17 plugin stub tests + real
+> Cordis integration, 63-case offline AI/RAG eval, 8/8 seeded Playwright E2E, 22 host Jest
+> suites / 84 tests, bundle/API/PostgreSQL load and EXPLAIN budgets pass; backup/restore drill PASS.
 
 ## 🌟 Features
 

@@ -11,6 +11,7 @@ jest.mock('../../services/api', () => ({
   __esModule: true,
   default: {
     getStructureFinalInspections: jest.fn(),
+    getStructureFinalInspectionsPage: jest.fn(),
     getStructureFinalFilters: jest.fn(),
     getStructureFitUpInspections: jest.fn(),
     getStructureFitUpPendingFinal: jest.fn(),
@@ -62,6 +63,10 @@ describe('Structure final inspection screen', () => {
       isAdmin: () => true,
     });
     (ApiService.getStructureFinalInspections as jest.Mock).mockResolvedValue([finalRecord]);
+    (ApiService.getStructureFinalInspectionsPage as jest.Mock).mockResolvedValue({
+      data: [finalRecord],
+      total: 1,
+    });
     (ApiService.getStructureFinalFilters as jest.Mock).mockResolvedValue({});
     (ApiService.getStructureFitUpInspections as jest.Mock).mockResolvedValue([]);
     (ApiService.getWPSRegister as jest.Mock).mockResolvedValue([]);
@@ -76,7 +81,7 @@ describe('Structure final inspection screen', () => {
   });
 
   test('surfaces a failed load with a retry action instead of an empty table', async () => {
-    (ApiService.getStructureFinalInspections as jest.Mock).mockRejectedValueOnce(new Error('boom'));
+    (ApiService.getStructureFinalInspectionsPage as jest.Mock).mockRejectedValueOnce(new Error('boom'));
 
     render(<StructureFinalInspection />);
 

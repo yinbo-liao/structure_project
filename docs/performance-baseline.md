@@ -277,3 +277,26 @@ materials). AI per-minute limits raised for the smoke/load runs; production quot
   gates; see `docs/wave-d-operations-report.md`, `docs/release-checklist.md`,
   `docs/supply-chain.md`, `docs/background-jobs.md`, `docs/security-exceptions.md` and local
   `.teamrelay/logs/wave-d/` (ignored).
+
+## Wave E — UX/frontend refresh (2026-12-30)
+
+**Base:** `d4b4354` (Wave D) + Wave E changes; PostgreSQL 18 disposable cluster, Alembic
+head, `seed_e2e.py --allow-postgres-test --bulk 2000` (2001 joints/materials).
+
+- `perf_smoke.py --iterations 10`: **PASS** — health p95 4.96 ms, projects 9.79 ms,
+  master-joint 18.08 ms, material 16.22 ms, data-quality 12.98 ms, assistant 169.24 ms.
+- `load_test.py --workers 4 --requests 100`: **PASS** — 86/86, 0 errors, 40.93 req/s;
+  p95 health 120.5 ms, projects 172.7 ms, master-joint 167.9 ms, material 156.9 ms,
+  data-quality 152.3 ms, assistant 216.7 ms.
+- `postgres_explain.py`: **PASS** — master-joint page 0.096 ms, material page 0.281 ms,
+  unique lookup 0.038 ms, final accepted count 0.526 ms; required indexes present, no seq scans.
+- Refreshed report hashes:
+  - `perf-report.json` — `A26DEE0E5485970AE5EAB7EE121D7DAC91472580E14CE7DAAAA84EDD100D02A0`
+  - `load-test-report.json` — `B63AB780C66AB92BFC0C47331ADA25541BB9B4EE205FD16DB600770C3DCB0363`
+  - `postgres-explain-report.json` — `51EC2A27B53B8084195632AF8C4284260405F8055204449954D873AEE7DD8B4F694`
+- Frontend bundle (Wave E production build): main JS gzip **169.6 KB** (budget 200),
+  initial entrypoints **170.1 KB** (budget 250), all JS chunks **292.9 KB** (budget 350) —
+  pass; report `artifacts/qa/bundle-report.json`.
+- Full QA gate **PASS** evidence `20261230T220048Z`; backend **282 tests**, coverage 71.64%;
+  host Jest 22 suites / 84 tests; seeded Playwright E2E **8/8**. UX evidence:
+  `docs/wave-e-ux-report.md`, `docs/upload-preview.md`; local `.teamrelay/logs/wave-e/` (ignored).

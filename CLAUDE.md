@@ -34,7 +34,7 @@ Required/important env: `SECRET_KEY` (required when `ENVIRONMENT=production`), `
 ```powershell
 # Tests (pytest suite lives in backend/tests; uses a temp SQLite DB)
 cd backend
-python -m pytest tests -q          # 277 tests, all passing as of 2026-12-30 (Wave D)
+python -m pytest tests -q          # 282 tests, all passing as of 2026-12-30 (Wave E)
 python -m pytest tests -q --cov=app --cov-report=term-missing --cov-fail-under=55  # CI gate
 python -m pytest tests/test_authorization.py::test_name -q
 

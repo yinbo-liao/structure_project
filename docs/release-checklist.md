@@ -14,7 +14,8 @@ commit/tag, environment, operator, timestamp and evidence link. Wave D
 ## 1. Pre-merge / CI gates (all green)
 
 - [ ] `build-and-test`: backend tests + coverage floor (now **65%**, current
-      coverage 71.14% after Wave D), frontend build/typecheck/bundle budget/Jest.
+      coverage 71.64% after Wave E, 282 tests), frontend build/typecheck/bundle budget/Jest
+      (host Jest 22 suites / 84 tests).
 - [ ] `qa-plugin-tests`: QA suite self-tests, Cordis plugin tests, deterministic
       plugin/zip drift check.
 - [ ] `e2e`: seeded Playwright suite **8/8** (login, permissions, pagination,

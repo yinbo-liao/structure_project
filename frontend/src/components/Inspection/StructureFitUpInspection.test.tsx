@@ -11,6 +11,7 @@ jest.mock('../../services/api', () => ({
   __esModule: true,
   default: {
     getStructureFitUpInspections: jest.fn(),
+    getStructureFitUpInspectionsPage: jest.fn(),
     getStructureFinalInspections: jest.fn(),
     getStructureFitUpFilters: jest.fn(),
     getMaterialRegister: jest.fn(),
@@ -67,6 +68,10 @@ describe('Structure fit-up final inspection highlight', () => {
       fitup(1, 'J-1'),
       fitup(2, 'J-2'),
     ]);
+    (ApiService.getStructureFitUpInspectionsPage as jest.Mock).mockResolvedValue({
+      data: [fitup(1, 'J-1'), fitup(2, 'J-2')],
+      total: 2,
+    });
     (ApiService.getStructureFitUpFilters as jest.Mock).mockResolvedValue({ fit_up_result: ['accepted'] });
     (ApiService.getMaterialRegister as jest.Mock).mockResolvedValue([]);
     (ApiService.getStructureMasterJointList as jest.Mock).mockResolvedValue([]);

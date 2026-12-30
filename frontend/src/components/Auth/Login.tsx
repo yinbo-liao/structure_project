@@ -11,6 +11,7 @@ import {
 import { Engineering, Email, Lock } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
+import { normalizeApiError } from '../../services/api';
 
 const Login: React.FC = () => {
   const { login } = useAuth();
@@ -21,6 +22,7 @@ const Login: React.FC = () => {
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const handleChange = (field: string) => (event: React.ChangeEvent<HTMLInputElement>) => {
     setFormData(prev => ({
@@ -28,6 +30,12 @@ const Login: React.FC = () => {
       [field]: event.target.value
     }));
     if (error) setError('');
+    setFieldErrors(prev => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -40,12 +48,23 @@ const Login: React.FC = () => {
 
     setLoading(true);
     setError('');
+    setFieldErrors({});
 
     try {
       await login(formData.email, formData.password);
       navigate('/projects');
     } catch (err: any) {
-      setError(err.message || 'Login failed. Please try again.');
+      const normalized = normalizeApiError(err, 'Login failed. Please try again.');
+      // AuthContext rejects with a plain Error carrying the server's tested
+      // lockout wording; preserve it for those cases while still normalizing
+      // Axios/FastAPI errors safely.
+      const message = !err?.response && !err?.isAxiosError && typeof err?.message === 'string'
+        ? err.message
+        : normalized.message;
+      const errors = { ...normalized.fieldErrors };
+      if (errors.username && !errors.email) errors.email = errors.username;
+      setError(message);
+      setFieldErrors(errors);
     } finally {
       setLoading(false);
     }
@@ -101,6 +120,8 @@ const Login: React.FC = () => {
               margin="normal"
               value={formData.email}
               onChange={handleChange('email')}
+              error={Boolean(fieldErrors.email)}
+              helperText={fieldErrors.email}
               InputProps={{
                 startAdornment: <Email sx={{ mr: 1, color: 'action.active' }} />
               }}
@@ -115,6 +136,8 @@ const Login: React.FC = () => {
               margin="normal"
               value={formData.password}
               onChange={handleChange('password')}
+              error={Boolean(fieldErrors.password)}
+              helperText={fieldErrors.password}
               InputProps={{
                 startAdornment: <Lock sx={{ mr: 1, color: 'action.active' }} />
               }}

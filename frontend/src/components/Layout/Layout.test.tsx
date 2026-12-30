@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
+import { axe, toHaveNoViolations } from 'jest-axe';
 import Layout from './Layout';
 import ApiService from '../../services/api';
 
@@ -17,6 +18,8 @@ jest.mock('../../contexts/AuthContext', () => ({
 }));
 
 import { useAuth } from '../../contexts/AuthContext';
+
+expect.extend(toHaveNoViolations);
 
 const selectedProject = { id: 1, name: 'Test Project', code: 'TP001' };
 const user = {
@@ -80,5 +83,14 @@ describe('Layout navigation', () => {
 
     expect(screen.getByRole('button', { name: 'AI Assistant' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /open ai assistant/i })).not.toBeInTheDocument();
+  });
+
+  test('has no accessibility violations', async () => {
+    const { container } = render(
+      <MemoryRouter>
+        <Layout><div>Page content</div></Layout>
+      </MemoryRouter>
+    );
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

@@ -22,7 +22,8 @@ import {
   DialogActions,
   Button,
   Typography,
-  Checkbox
+  Checkbox,
+  CircularProgress
 } from '@mui/material';
 import {
   Edit as EditIcon,
@@ -31,6 +32,8 @@ import {
   Delete as DeleteIcon
 } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
+import { normalizeApiError } from '../../services/api';
+import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 
 export interface Column {
   field: string;
@@ -59,6 +62,8 @@ interface EditableTableProps {
   onUpdate?: (id: number, data: any) => Promise<void>;
   onDelete?: (id: number) => Promise<void>;
   onCreate?: (data: any) => Promise<void>;
+  /** Called on a 409 version conflict so the parent can reload the latest row. */
+  onConflict?: (currentRecord: any) => void | Promise<void>;
   title?: string;
   loading?: boolean;
   selectable?: boolean;
@@ -75,6 +80,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
   columns,
   onUpdate,
   onDelete,
+  onConflict,
   onCreate,
   title,
   loading = false,
@@ -88,6 +94,8 @@ const EditableTable: React.FC<EditableTableProps> = ({
   const { canEdit, canDelete } = useAuth();
   const [editingIds, setEditingIds] = useState<number[]>([]);
   const [editData, setEditData] = useState<Record<number, any>>({});
+  const [savingIds, setSavingIds] = useState<number[]>([]);
+  useUnsavedChangesGuard(editingIds.length > 0);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteId, setDeleteId] = useState<number | null>(null);
@@ -171,12 +179,19 @@ const EditableTable: React.FC<EditableTableProps> = ({
   };
 
   const handleSave = async (id: number) => {
-    if (!onUpdate) return;
+    if (!onUpdate || savingIds.includes(id)) return;
     const rowData = editData[id];
     if (!rowData) return;
-    
+    const originalRow = data.find(row => row.id === id);
+    const originalSnapshot = originalRow ? { ...originalRow } : { ...rowData };
+    const expectedVersion =
+      rowData.expected_updated_at ?? rowData.updated_at ?? originalSnapshot.updated_at;
+    const payload = { ...rowData };
+    if (expectedVersion !== undefined) payload.expected_updated_at = expectedVersion;
+
+    setSavingIds(prev => (prev.includes(id) ? prev : [...prev, id]));
     try {
-      await onUpdate(id, rowData);
+      await onUpdate(id, payload);
       setEditingIds(prev => prev.filter(value => value !== id));
       setEditData(prev => {
         const next = { ...prev };
@@ -185,10 +200,29 @@ const EditableTable: React.FC<EditableTableProps> = ({
       });
       setMessage({ text: 'Record updated successfully', type: 'success' });
     } catch (error: any) {
-      setMessage({ 
-        text: error.response?.data?.detail || 'Error updating record', 
-        type: 'error' 
-      });
+      const normalized = normalizeApiError(error, 'Error updating record');
+      if (normalized.status === 409 && normalized.currentRecord) {
+        const current = { ...normalized.currentRecord };
+        try {
+          if (onConflict) await onConflict(current);
+        } catch {
+          // Parent reload failures should not mask the conflict message.
+        }
+        setEditData(prev => ({ ...prev, [id]: current }));
+        setMessage({
+          text: normalized.message || 'This record was modified by someone else. Reload and try again.',
+          type: 'error',
+        });
+      } else {
+        // Roll back optimistic draft values to the last known row.
+        setEditData(prev => ({ ...prev, [id]: originalSnapshot }));
+        setMessage({
+          text: normalized.message || 'Error updating record',
+          type: 'error',
+        });
+      }
+    } finally {
+      setSavingIds(prev => prev.filter(value => value !== id));
     }
   };
 
@@ -368,7 +402,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
           borderRadius: 1
         }}
       >
-        <Table stickyHeader size="medium">
+        <Table stickyHeader size="medium" aria-label={title || 'Editable records'}>
           <TableHead>
             <TableRow>
               {selectable && (
@@ -385,6 +419,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
                   }}
                 >
                   <Checkbox
+                    inputProps={{ 'aria-label': 'Select all rows' }}
                     indeterminate={someSelected}
                     checked={allSelected}
                     onChange={event => handleSelectAll(event.target.checked)}
@@ -466,6 +501,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
                   {selectable && (
                     <TableCell padding="checkbox" sx={{ padding: '12px 8px' }}>
                       <Checkbox
+                        inputProps={{ 'aria-label': `Select row ${row.id}` }}
                         checked={selectedIds.includes(row.id)}
                         onChange={() => handleSelectOne(row.id)}
                       />
@@ -504,6 +540,8 @@ const EditableTable: React.FC<EditableTableProps> = ({
                                   <IconButton
                                     size="small"
                                     color="primary"
+                                    aria-label={`Save row ${row.id}`}
+                                    disabled={savingIds.includes(row.id)}
                                     onClick={() => handleSave(row.id)}
                                     sx={{ 
                                       backgroundColor: 'primary.main',
@@ -513,13 +551,19 @@ const EditableTable: React.FC<EditableTableProps> = ({
                                       }
                                     }}
                                   >
-                                    <SaveIcon fontSize="small" />
+                                    {savingIds.includes(row.id) ? (
+                                      <CircularProgress size={16} color="inherit" aria-label={`Saving row ${row.id}`} />
+                                    ) : (
+                                      <SaveIcon fontSize="small" />
+                                    )}
                                   </IconButton>
                                 </Tooltip>
                                 <Tooltip title="Cancel">
                                   <IconButton
                                     size="small"
                                     color="secondary"
+                                    aria-label={`Cancel row ${row.id}`}
+                                    disabled={savingIds.includes(row.id)}
                                     onClick={() => handleCancel(row.id)}
                                     sx={{ 
                                       backgroundColor: 'grey.300',
@@ -537,6 +581,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
                                 <IconButton
                                   size="small"
                                   color="primary"
+                                  aria-label={`Edit row ${row.id}`}
                                   onClick={() => handleEdit(row)}
                                   sx={{ 
                                     border: '1px solid',
@@ -558,6 +603,8 @@ const EditableTable: React.FC<EditableTableProps> = ({
                             <IconButton
                               size="small"
                               color="error"
+                              aria-label={`Delete row ${row.id}`}
+                              disabled={savingIds.includes(row.id)}
                               onClick={() => handleDeleteClick(row.id)}
                               sx={{ 
                                 border: '1px solid',

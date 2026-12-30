@@ -23,9 +23,10 @@ import { Add, Refresh, Upload, Download, Sync } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import EditableTable, { Column } from '../Common/EditableTable';
 import { ErrorState, LoadingState } from '../Common/AsyncState';
+import UploadPreviewDialog from '../Common/UploadPreviewDialog';
 import { useAsyncData } from '../../hooks/useAsyncData';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
-import ApiService from '../../services/api';
+import ApiService, { getApiErrorMessage, UploadPreviewResult } from '../../services/api';
 
 const MasterJointList: React.FC = () => {
   const { selectedProject, canEdit, canDelete, isAdmin } = useAuth();
@@ -36,6 +37,10 @@ const MasterJointList: React.FC = () => {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadErrors, setUploadErrors] = useState<string[]>([]);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [preview, setPreview] = useState<UploadPreviewResult | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [, setSyncStatus] = useState<any>(null);
   const [selectedJointIds, setSelectedJointIds] = useState<number[]>([]);
@@ -272,6 +277,46 @@ const MasterJointList: React.FC = () => {
       setMessage('Joint record deleted successfully');
     } catch (error: any) {
       setMessage(error.response?.data?.detail || 'Error deleting joint record');
+    }
+  };
+
+  const handlePreviewMasterFile = async () => {
+    if (!selectedProject || !uploadFile) return;
+    try {
+      setPreviewing(true);
+      setPreviewError(null);
+      const result = await ApiService.previewMasterJointListUpload(selectedProject.id, uploadFile);
+      setPreview(result);
+      setPreviewOpen(true);
+    } catch (error: any) {
+      setMessage(getApiErrorMessage(error, 'Preview failed'));
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  const handleCommitMasterPreview = async () => {
+    if (!selectedProject || !uploadFile) return;
+    try {
+      setUploading(true);
+      setPreviewError(null);
+      const result = await ApiService.uploadStructureMasterJointList(selectedProject.id, uploadFile);
+      const errors: string[] = result.errors || [];
+      await fetchJoints();
+      if (errors.length > 0) {
+        setUploadErrors(errors);
+        setMessage(`Uploaded ${result.created_count} joints; ${errors.length} row(s) were skipped`);
+      } else {
+        setMessage(`Successfully uploaded ${result.created_count} joints`);
+      }
+      setPreviewOpen(false);
+      setPreview(null);
+      setUploadOpen(false);
+      setUploadFile(null);
+    } catch (error: any) {
+      setPreviewError(getApiErrorMessage(error, 'Upload failed'));
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -907,6 +952,7 @@ const MasterJointList: React.FC = () => {
             <input
               type="file"
               accept=".csv,.xlsx,.xls"
+              aria-label="Upload master joint list CSV or Excel file"
               onChange={handleFileChange}
               style={{ display: 'block', width: '100%' }}
             />
@@ -933,6 +979,13 @@ const MasterJointList: React.FC = () => {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setUploadOpen(false)}>Cancel</Button>
+          <Button
+            onClick={handlePreviewMasterFile}
+            variant="outlined"
+            disabled={!uploadFile || uploading || previewing}
+          >
+            {previewing ? 'Previewing…' : 'Preview'}
+          </Button>
           <Button 
             onClick={handleFileUpload} 
             variant="contained" 
@@ -943,6 +996,19 @@ const MasterJointList: React.FC = () => {
           </Button>
         </DialogActions>
       </Dialog>
+      <UploadPreviewDialog
+        open={previewOpen}
+        preview={preview}
+        committing={uploading}
+        error={previewError}
+        onClose={() => {
+          if (!uploading) {
+            setPreviewOpen(false);
+            setPreviewError(null);
+          }
+        }}
+        onCommit={handleCommitMasterPreview}
+      />
     </Container>
   );
 };
