@@ -46,7 +46,7 @@ services:
     restart: unless-stopped
 
   nginx:
-    image: nginx:stable
+    image: nginx:1.27-alpine
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN}
       # Render nginx.conf from the template on container start (envsubst).
@@ -64,7 +64,7 @@ services:
     restart: unless-stopped
 
   certbot:
-    image: certbot/certbot:latest
+    image: certbot/certbot:v3.2.0
     environment:
       CERTBOT_EMAIL: ${CERTBOT_EMAIL}
     volumes:

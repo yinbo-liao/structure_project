@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.11-slim-bookworm
 
 WORKDIR /app
 
@@ -13,9 +13,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements and install Python dependencies
-COPY requirements.txt .
-RUN python -m pip install --upgrade pip && pip install -r requirements.txt
+# Install from the hashed lockfile (OPS-001); requirements.in is the source input.
+COPY requirements.lock .
+RUN python -m pip install --require-hashes --no-cache-dir -r requirements.lock
 
 # Copy application code
 COPY . .

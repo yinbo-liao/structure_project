@@ -768,6 +768,31 @@ class AuditLog(Base):
     )
 
 
+class BackgroundJob(Base, TimestampMixin):
+    """Durable background job record for REL-001 opt-in async work."""
+    __tablename__ = "background_jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(
+        Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind = Column(String(64), nullable=False, index=True)
+    status = Column(String(20), nullable=False, default="queued", index=True)
+    progress = Column(Integer, nullable=False, default=0)
+    payload = Column(JSON, nullable=True)
+    result = Column(JSON, nullable=True)
+    error_message = Column(Text, nullable=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_background_jobs_project_status", "project_id", "status"),
+    )
+
+
 # ============ POST-DEFINITION RELATIONSHIPS ============
 # Define relationships after all classes are defined to avoid circular references
 

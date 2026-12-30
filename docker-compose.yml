@@ -61,7 +61,7 @@ services:
     restart: unless-stopped
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.27-alpine
     # TLS termination is optional locally; it needs certificates mounted at
     # /etc/letsencrypt. Start explicitly with: docker compose --profile tls up
     profiles: ["tls"]

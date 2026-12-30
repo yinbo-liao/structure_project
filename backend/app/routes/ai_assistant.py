@@ -3,6 +3,7 @@ import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.auth import ensure_project_access, get_current_user
@@ -99,6 +100,20 @@ def assistant_chat(
         raise HTTPException(status_code=503, detail="AI assistant is disabled")
     _require_project(db, current_user, payload.project_id)
     _enforce_ai_rate_limit(current_user, payload.project_id)
+    try:
+        from app.services.job_service import async_jobs_enabled, serialize_job, submit_job
+
+        if async_jobs_enabled() and not idempotency_key:
+            job = submit_job(
+                db,
+                current_user,
+                payload.project_id,
+                "ai_assistant_chat",
+                {"message": payload.message, "conversation_id": payload.conversation_id},
+            )
+            return JSONResponse(status_code=202, content=serialize_job(job))
+    except ImportError:
+        pass
     service = AssistantService(db, current_user, payload.project_id)
 
     def run_chat():

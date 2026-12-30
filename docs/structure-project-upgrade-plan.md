@@ -1,9 +1,11 @@
 # structure_project — staged web-development upgrade plan (v0.7 flow)
 
-Status: **Wave A complete; Wave B implemented (2026-12-30); Waves C–E pending approval.**
+Status: **Waves A–D implemented (2026-12-30); Wave E pending approval.**
 Original plan was produced before product action; execution evidence now lives in
-[`wave-a-reconciliation-report.md`](wave-a-reconciliation-report.md) and
-[`wave-b-security-report.md`](wave-b-security-report.md).  
+[`wave-a-reconciliation-report.md`](wave-a-reconciliation-report.md),
+[`wave-b-security-report.md`](wave-b-security-report.md),
+[`wave-c-performance-report.md`](wave-c-performance-report.md) and
+[`wave-d-operations-report.md`](wave-d-operations-report.md).  
 Prerequisite: plugin v0.7 (`qa_task_verify.py`, `assemble_evidence.py`, Cordis `qa_task_review`,
 check templates) is implemented and validated.  
 Source backlog: `docs/relay-task-breakdown.md` (27 tasks) and the current workspace objective

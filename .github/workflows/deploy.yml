@@ -18,14 +18,14 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements.lock
       
       # Cache Python dependencies
       - name: Cache Python dependencies
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements.txt') }}
+          key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements.lock') }}
           restore-keys: |
             ${{ runner.os }}-pip-
       
@@ -33,7 +33,7 @@ jobs:
       - name: Backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
+          pip install --require-hashes -r backend/requirements.lock
       
       # Backend tests and checks
       - name: Backend syntax check
@@ -48,8 +48,8 @@ jobs:
           SECRET_KEY: ci-test-secret-key
           DEFAULT_ADMIN_PASSWORD: admin123
           ALLOWED_HOSTS: testserver,localhost,127.0.0.1
-        # Coverage floor (2026-11-06 baseline: 59%). Raise it as coverage improves.
-        run: python -m pytest tests -q --cov=app --cov-report=term-missing --cov-fail-under=55
+        # Coverage floor (raise toward 65% per REL-003; Wave C coverage 70.59%).
+        run: python -m pytest tests -q --cov=app --cov-report=term-missing --cov-fail-under=65
 
       - name: Backend RAG/Memory/eval tests and offline AI evaluation
         working-directory: backend
@@ -148,7 +148,7 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements.lock
 
       - uses: actions/setup-node@v4
         with:
@@ -157,7 +157,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Backend dependencies
-        run: pip install -r backend/requirements.txt
+        run: pip install --require-hashes -r backend/requirements.lock
 
       - name: Frontend dependencies
         working-directory: frontend
@@ -232,10 +232,10 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements.lock
 
       - name: Backend dependencies
-        run: pip install -r backend/requirements.txt
+        run: pip install --require-hashes -r backend/requirements.lock
 
       - name: Run API performance smoke
         env:
@@ -295,10 +295,10 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements.lock
 
       - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt
+        run: pip install --require-hashes -r backend/requirements.lock
 
       - name: Migrate, seed, load-test and EXPLAIN PostgreSQL
         env:
@@ -363,10 +363,10 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements.lock
 
       - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt
+        run: pip install --require-hashes -r backend/requirements.lock
 
       - name: Upgrade a fresh PostgreSQL database
         working-directory: backend
@@ -401,10 +401,17 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Secret scan (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Python dependency audit
         run: |
           python -m pip install --upgrade pip pip-audit
-          pip-audit -r backend/requirements.txt --strict --desc on
+          # Explicit time-boxed exceptions are documented in docs/security-exceptions.md.
+          pip-audit -r backend/requirements.lock --strict --desc on \
+            --ignore-vuln PYSEC-2026-1325 --ignore-vuln PYSEC-2026-4298
 
       - uses: actions/setup-node@v4
         with:
@@ -412,9 +419,9 @@ jobs:
 
       - name: npm production dependency audit
         working-directory: frontend
-        # Only shipped (non-dev) packages: a vulnerable react-scripts dev chain
-        # should not block a release, a vulnerable runtime package must.
-        run: npm audit --omit=dev --audit-level=high
+        # Only shipped (non-dev) packages; documented allowlisted advisories
+        # live in frontend/scripts/audit_gate.js and docs/security-exceptions.md.
+        run: node scripts/audit_gate.js
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3

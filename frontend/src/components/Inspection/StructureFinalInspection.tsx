@@ -236,9 +236,6 @@ const StructureFinalInspection: React.FC = () => {
 
   const fetchFinalRecords = async () => {
     if (!selectedProject) return;
-    if (loading === false && records.length === 0) {
-      // no-op: initial load is triggered by the effect below
-    }
     
     setLoading(true);
     setError(null);

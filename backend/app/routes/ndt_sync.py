@@ -4,6 +4,7 @@ Provides endpoints for synchronizing NDT data between NDT status records and mas
 """
 
 from fastapi import APIRouter, Depends, Header, HTTPException, BackgroundTasks
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from typing import Dict, Any, Optional
 
@@ -100,6 +101,14 @@ async def sync_project_ndt(
     if user_role_value(current_user) not in ["admin", "inspector"]:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     ensure_project_access(db, current_user, project_id)
+    try:
+        from app.services.job_service import async_jobs_enabled, serialize_job, submit_job
+
+        if async_jobs_enabled() and not idempotency_key:
+            job = submit_job(db, current_user, project_id, "ndt_sync_project", {})
+            return JSONResponse(status_code=202, content=serialize_job(job))
+    except ImportError:
+        pass
 
     def run_sync():
         result = NDTSyncService(db).sync_project_ndt_data(project_id)

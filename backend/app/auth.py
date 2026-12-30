@@ -556,6 +556,7 @@ async def get_current_user(
         )
     if auth_source == "cookie":
         _validate_cookie_csrf(request)
+    request.state.user_id = user.id
     return user
 
 

@@ -149,6 +149,17 @@ same guard.
 | `UPLOAD_MAX_BYTES` | `15728640` (15 MB) | Maximum upload size; larger files return `413` (alias `MAX_UPLOAD_BYTES`) |
 | `UPLOAD_MAX_ROWS` | `10000` | Maximum parsed rows per upload; larger files return `400` (alias `MAX_UPLOAD_ROWS`) |
 | `AUDIT_RETENTION_DAYS` | `365` | Retention window used by `backend/scripts/audit_logs_admin.py prune`; see [`audit-log-retention.md`](audit-log-retention.md) |
+| `SUMMARY_CACHE_TTL_SECONDS` | `15` | Per-project dashboard summary cache TTL (0 disables; invalidated on API writes; uses Redis when available) |
+| `ASYNC_JOBS` | `false` | Opt-in durable background jobs for AI assistant chat and NDT project sync (`POST /api/v1/jobs` also available); sync fallback remains default |
+| `JOB_MAX_WORKERS` | `2` | Bounded background job worker pool size |
+| `SENTRY_DSN` | unset | Optional error-tracking hook; no-op unless DSN is set and `sentry_sdk` is installed |
+| `SENTRY_TRACES_SAMPLE_RATE` | `0` | Optional error-tracking trace sampling rate |
+
+Production dependencies are installed from `backend/requirements.lock` with
+`--require-hashes` (see [`supply-chain.md`](supply-chain.md)); request logs are
+JSON lines with `request_id`/`user_id` and no tokens/bodies; `/metrics` includes
+`mpdms_http_requests_total` and `mpdms_http_request_duration_seconds` route-template
+histograms. Background job behavior is documented in [`background-jobs.md`](background-jobs.md).
 
 Access tokens carry a `ver` claim tied to `users.token_version`; `POST
 /api/v1/logout`, password change, and admin password reset revoke every token

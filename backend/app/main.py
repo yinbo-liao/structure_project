@@ -2,6 +2,7 @@ from fastapi import FastAPI, Depends, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
+import json
 import os
 import logging
 import re
@@ -14,8 +15,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     CollectorRegistry,
+    Counter,
     GC_COLLECTOR,
     Gauge,
+    Histogram,
     PROCESS_COLLECTOR,
     PLATFORM_COLLECTOR,
     generate_latest,
@@ -31,11 +34,65 @@ from app.auth import (
     validate_production_config,
     verify_password,
 )
-from app.routes import auth, users, projects, ai, ai_assistant, structure_inspections, templates, ndt_sync
+from app.routes import auth, users, projects, ai, ai_assistant, structure_inspections, templates, ndt_sync, jobs
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# OPS-002 HTTP metrics live in their own registry and are merged into /metrics
+# alongside the per-scrape database gauges. Route labels use the FastAPI route
+# template (not raw paths) to keep cardinality bounded.
+HTTP_METRICS_REGISTRY = CollectorRegistry()
+HTTP_REQUESTS_TOTAL = Counter(
+    "mpdms_http_requests_total",
+    "HTTP requests processed, by method, route template and status",
+    ["method", "route", "status"],
+    registry=HTTP_METRICS_REGISTRY,
+)
+HTTP_REQUEST_DURATION_SECONDS = Histogram(
+    "mpdms_http_request_duration_seconds",
+    "HTTP request latency in seconds, by method and route template",
+    ["method", "route"],
+    registry=HTTP_METRICS_REGISTRY,
+)
+
+_ERROR_TRACKING_INITIALIZED = False
+
+
+def init_error_tracking():
+    """Optional Sentry-style error tracking hook; no-op without SENTRY_DSN/sdk."""
+    global _ERROR_TRACKING_INITIALIZED
+    if _ERROR_TRACKING_INITIALIZED:
+        return None
+    _ERROR_TRACKING_INITIALIZED = True
+    dsn = (os.getenv("SENTRY_DSN") or "").strip()
+    if not dsn:
+        return None
+    try:
+        import sentry_sdk
+
+        sentry_sdk.init(
+            dsn=dsn,
+            environment=os.getenv("ENVIRONMENT", "development"),
+            traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0")),
+            send_default_pii=False,
+        )
+        logger.info("Error tracking initialized")
+        return sentry_sdk
+    except Exception as exc:
+        logger.warning("SENTRY_DSN is set but error tracking is unavailable: %s", exc)
+        return None
+
+
+def _capture_exception(exc: Exception) -> None:
+    try:
+        import sentry_sdk
+
+        if getattr(sentry_sdk, "initialized", False) or os.getenv("SENTRY_DSN"):
+            sentry_sdk.capture_exception(exc)
+    except Exception:
+        pass
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -392,6 +449,7 @@ def _startup_bootstrap_enabled() -> bool:
 async def startup_event():
     """Initialize application on startup"""
     logger.info("Starting Multi-Project Data Management System...")
+    init_error_tracking()
     validate_production_config()
     if _startup_bootstrap_enabled():
         initialize_database()
@@ -467,15 +525,42 @@ async def add_request_id(request: Request, call_next):
             invalidate_summary_cache()
         except Exception:
             pass
+    duration_seconds = time.perf_counter() - started
+    route = request.scope.get("route")
+    route_template = getattr(route, "path", None) or "unmatched"
+    if (
+        request.url.path.startswith("/api/v1")
+        and route_template != "unmatched"
+        and not route_template.startswith("/api/v1")
+    ):
+        route_template = "/api/v1" + route_template
+    try:
+        HTTP_REQUESTS_TOTAL.labels(
+            method=request.method,
+            route=route_template,
+            status=str(response.status_code),
+        ).inc()
+        HTTP_REQUEST_DURATION_SECONDS.labels(
+            method=request.method,
+            route=route_template,
+        ).observe(duration_seconds)
+    except Exception:
+        pass
     if request.url.path not in {"/health", "/health/live", "/health/ready"}:
-        logger.info(
-            "request method=%s path=%s status=%s duration_ms=%.2f request_id=%s",
-            request.method,
-            request.url.path,
-            response.status_code,
-            (time.perf_counter() - started) * 1000,
-            request_id,
-        )
+        log_payload = {
+            "event": "request",
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "request_id": request_id,
+            "method": request.method,
+            "path": request.url.path,
+            "route": route_template,
+            "status": response.status_code,
+            "duration_ms": round(duration_seconds * 1000, 2),
+        }
+        user_id = getattr(request.state, "user_id", None)
+        if user_id is not None:
+            log_payload["user_id"] = user_id
+        logger.info(json.dumps(log_payload, separators=(",", ":"), default=str))
     return response
 
 
@@ -504,6 +589,7 @@ app.include_router(templates.router, prefix="/api/v1/templates", tags=["Template
 app.include_router(ai.router, prefix="/api/v1", tags=["AI Services"])
 app.include_router(ai_assistant.router, prefix="/api/v1", tags=["AI Assistant"])
 app.include_router(ndt_sync.router, prefix="/api/v1", tags=["NDT Sync"])
+app.include_router(jobs.router, prefix="/api/v1", tags=["Background Jobs"])
 
 # Health check and monitoring endpoints
 @app.get("/")
@@ -642,9 +728,11 @@ def build_prometheus_metrics() -> bytes:
             gauge.set(stats[name])
 
     try:
-        return generate_latest(registry)
+        app_metrics = generate_latest(registry)
+        http_metrics = generate_latest(HTTP_METRICS_REGISTRY)
+        return app_metrics + http_metrics
     except Exception:  # platform collectors are best-effort
-        return generate_latest(CollectorRegistry())
+        return generate_latest(HTTP_METRICS_REGISTRY)
 
 
 @app.get("/metrics", response_class=Response, include_in_schema=False)
@@ -723,7 +811,14 @@ async def database_info(current_user: User = Depends(require_admin)):
 @app.exception_handler(SQLAlchemyError)
 async def sqlalchemy_exception_handler(request, exc):
     """Handle SQLAlchemy database errors"""
-    logger.error(f"Database error: {exc}")
+    request_id = getattr(request.state, "request_id", None)
+    logger.error(json.dumps({
+        "event": "database_error",
+        "request_id": request_id,
+        "path": request.url.path,
+        "error_type": type(exc).__name__,
+    }, separators=(",", ":")))
+    _capture_exception(exc)
     
     # Check for specific types of database errors
     error_detail = "Database error occurred"
@@ -755,7 +850,8 @@ async def sqlalchemy_exception_handler(request, exc):
         status_code=status_code,
         content={
             "detail": error_detail,
-            "error": str(exc) if os.getenv("ENVIRONMENT") != "production" else "Database error",
+            "error": "Database error",
+            "request_id": getattr(request.state, "request_id", None),
             "timestamp": datetime.utcnow().isoformat()
         }
     )
@@ -763,12 +859,20 @@ async def sqlalchemy_exception_handler(request, exc):
 @app.exception_handler(Exception)
 async def general_exception_handler(request, exc):
     """Handle general exceptions"""
-    logger.error(f"Unhandled error: {exc}")
+    request_id = getattr(request.state, "request_id", None)
+    logger.error(json.dumps({
+        "event": "unhandled_error",
+        "request_id": request_id,
+        "path": request.url.path,
+        "error_type": type(exc).__name__,
+    }, separators=(",", ":")))
+    _capture_exception(exc)
     return JSONResponse(
         status_code=500,
         content={
             "detail": "Internal server error",
-            "error": str(exc) if os.getenv("ENVIRONMENT") != "production" else "Internal error",
+            "error": "Internal error",
+            "request_id": getattr(request.state, "request_id", None),
             "timestamp": datetime.utcnow().isoformat()
         }
     )
