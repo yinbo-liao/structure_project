@@ -100,7 +100,7 @@ const MaterialRegister: React.FC = () => {
     [selectedProject?.id],
     { enabled: Boolean(selectedProject), initialData: [] }
   );
-  const materials = materialRows ?? [];
+  const materials = useMemo(() => materialRows ?? [], [materialRows]);
 
   // Download every material record for the project (the list endpoint caps at
   // 100 per call, so page through until a short page comes back).

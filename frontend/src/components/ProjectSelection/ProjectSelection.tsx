@@ -20,16 +20,7 @@ import {
   Chip,
   LinearProgress
 } from '@mui/material';
-import {
-  AccountCircle,
-  Engineering,
-  Business,
-  Logout,
-  VpnKey,
-  Summarize,
-  TrendingUp,
-  Assessment
-} from '@mui/icons-material';
+import { AccountCircle, Engineering, Business, Logout, VpnKey, Summarize, Assessment } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { ApiService } from '../../services/api';
@@ -77,7 +68,10 @@ const ProjectSelection: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    // Intentionally runs once on mount: re-running when `projects` changes
+    // would loop because the loader itself updates `projects`.
     fetchProjectsAndSummaries();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const fetchProjectsAndSummaries = async () => {

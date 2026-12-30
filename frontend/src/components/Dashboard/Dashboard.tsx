@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Box,
   Grid,
@@ -87,21 +87,7 @@ const Dashboard: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
 
-  useEffect(() => {
-    if (selectedProject) {
-      fetchProjectSummary();
-    }
-  }, [selectedProject]);
-
-  useEffect(() => {
-    if (!selectedProject) return;
-    const id = setInterval(() => {
-      fetchProjectSummary();
-    }, 10000);
-    return () => clearInterval(id);
-  }, [selectedProject]);
-
-  const fetchProjectSummary = async () => {
+  const fetchProjectSummary = useCallback(async () => {
     if (!selectedProject) return;
 
     try {
@@ -114,7 +100,21 @@ const Dashboard: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedProject]);
+
+  useEffect(() => {
+    if (selectedProject) {
+      fetchProjectSummary();
+    }
+  }, [selectedProject, fetchProjectSummary]);
+
+  useEffect(() => {
+    if (!selectedProject) return;
+    const id = setInterval(() => {
+      fetchProjectSummary();
+    }, 10000);
+    return () => clearInterval(id);
+  }, [selectedProject, fetchProjectSummary]);
 
   const handleRefresh = () => {
     fetchProjectSummary();

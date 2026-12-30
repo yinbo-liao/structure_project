@@ -1,30 +1,5 @@
 import axios from 'axios';
-import {
-  User,
-  Project,
-  ProjectSummary,
-  FitUpInspection,
-  FinalInspection,
-  MaterialRegister,
-  NDTRequest,
-  MaterialInspection,
-  AISummaryResponse,
-  AIStrategyCapability,
-  AIImplementationStrategyRequest,
-  AIImplementationStrategyResponse,
-  LoginRequest,
-  PasswordChange,
-  MasterJointList,
-  NDTJointStatus,
-  NDTTest,
-  NDTRequirement,
-  NDTStatusRecord,
-  WeeklyNDTSummary,
-  AIAssistantResponse,
-  AIQualityScan,
-  AIConversationDetail,
-  AIConversationSummary
-} from '../types';
+import { User, Project, ProjectSummary, FitUpInspection, FinalInspection, MaterialRegister, NDTRequest, AISummaryResponse, AIStrategyCapability, AIImplementationStrategyRequest, AIImplementationStrategyResponse, LoginRequest, PasswordChange, MasterJointList, NDTTest, NDTRequirement, NDTStatusRecord, WeeklyNDTSummary, AIAssistantResponse, AIQualityScan, AIConversationDetail, AIConversationSummary } from '../types';
 
 // Configure axios defaults
 axios.defaults.baseURL = process.env.REACT_APP_API_URL || '/api/v1';
@@ -247,19 +222,6 @@ export class ApiService {
 
   static async lookupMaterialByPieceMark(projectId: number, pieceMarkNo: string): Promise<any> {
     const response = await axios.get(`/structure/material-register/${pieceMarkNo}/lookup`, { params: { project_id: projectId } });
-    return response.data;
-  }
-
-  // =========================================================================
-  // Material Inspection (legacy)
-  // =========================================================================
-  static async getMaterialInspections(projectId: number): Promise<MaterialInspection[]> {
-    const response = await axios.get('/material-inspection', { params: { project_id: projectId } });
-    return response.data;
-  }
-
-  static async createMaterialInspection(projectId: number, inspectionData: Omit<MaterialInspection, 'id' | 'created_at'>): Promise<MaterialInspection> {
-    const response = await axios.post('/material-inspection', { ...inspectionData, project_id: projectId });
     return response.data;
   }
 

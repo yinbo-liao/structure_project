@@ -120,7 +120,7 @@ const MasterJointList: React.FC = () => {
     [selectedProject?.id],
     { enabled: Boolean(selectedProject), initialData: [] }
   );
-  const joints = jointRows ?? [];
+  const joints = useMemo(() => jointRows ?? [], [jointRows]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -32,6 +32,7 @@
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",
+    "lint": "eslint src --ext .ts,.tsx",
     "eject": "react-scripts eject",
     "e2e": "playwright test",
     "e2e:install": "playwright install chromium"

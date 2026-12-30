@@ -1,16 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Container, Typography, Box, Button, Paper, Table, TableHead, TableRow, TableCell, TableBody, Chip, Dialog, DialogTitle, DialogContent, DialogActions, Grid, TextField, MenuItem, TablePagination, IconButton, Snackbar, Alert, InputAdornment, FormControlLabel, Checkbox, Tooltip } from '@mui/material';
-import { Edit, Delete, Search, Clear, Warning, Info, Download, Check, Close } from '@mui/icons-material';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Container, Typography, Box, Button, Paper, Table, TableHead, TableRow, TableCell, TableBody, Chip, Dialog, DialogTitle, DialogContent, DialogActions, Grid, TextField, MenuItem, TablePagination, IconButton, Snackbar, Alert, InputAdornment, Checkbox } from '@mui/material';
+import { Edit, Delete, Search, Clear, Download, Check, Close } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 import { NDTStatusRecord, NDTTest, NDTRequest, FinalInspection } from '../../types';
-import { calculateWeldLengthFromDiameter, validateWeldLength, isPipeProject } from '../../utils/weldLengthCalculator';
 import { ErrorState, LoadingState } from '../Common/AsyncState';
 import { NDTRejectRateSummary } from './NDTRejectRateSummary';
 import { downloadCsv } from '../../utils/csv';
 
+const ALL_METHODS = ['RT', 'UT', 'MT', 'PT', 'PAUT'];
+const METHOD_ORDER: Record<string, number> = { RT: 0, UT: 1, MT: 2, PT: 3, PAUT: 4 };
+
 const NDTStatus: React.FC = () => {
-  const { selectedProject, canEdit, user, isAdmin, canDelete } = useAuth();
+  const { selectedProject, canEdit, isAdmin, canDelete } = useAuth();
   const isStructureProject = selectedProject?.project_type === 'structure';
   const [rows, setRows] = useState<NDTStatusRecord[]>([]);
   const [finals, setFinals] = useState<FinalInspection[]>([]);
@@ -19,14 +21,6 @@ const NDTStatus: React.FC = () => {
   const [editId, setEditId] = useState<number | null>(null);
   const [editForm, setEditForm] = useState<{ welder_no?: string; weld_size?: number; weld_site?: string; ndt_type?: string; ndt_report_no?: string; ndt_result?: string; rejected_length?: number; pipe_dia?: string; test_length?: number }>({});
   const [editRow, setEditRow] = useState<NDTStatusRecord | null>(null);
-  const [repairWorkOverride, setRepairWorkOverride] = useState<boolean>(false);
-  const [weldLengthValidation, setWeldLengthValidation] = useState<{
-    isValid: boolean;
-    calculatedLength?: number;
-    difference?: number;
-    percentageDiff?: number;
-    message: string;
-  } | null>(null);
   const [requests, setRequests] = useState<NDTRequest[]>([]);
   const [tests, setTests] = useState<NDTTest[]>([]);
   const [methodFilter, setMethodFilter] = useState<string>('All');
@@ -59,7 +53,7 @@ const NDTStatus: React.FC = () => {
   const [searchReportNo, setSearchReportNo] = useState<string>('');
   const [searchResult, setSearchResult] = useState<string>('All');
 
-  const load = async () => {
+  const load = useCallback(async () => {
     if (!selectedProject) return;
     setLoading(true);
     try {
@@ -96,19 +90,9 @@ const NDTStatus: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedProject]);
 
-  useEffect(() => { load(); }, [selectedProject]);
-
-  // Update weld length validation when pipe_dia or weld_size changes
-  useEffect(() => {
-    if (editOpen && isPipeProject(selectedProject?.project_type)) {
-      const validation = validateWeldLength(editForm.weld_size, editForm.pipe_dia, repairWorkOverride ? 1000 : 0.1);
-      setWeldLengthValidation(validation);
-    } else {
-      setWeldLengthValidation(null);
-    }
-  }, [editForm.weld_size, editForm.pipe_dia, repairWorkOverride, editOpen, selectedProject?.project_type]);
+  useEffect(() => { load(); }, [load]);
 
   const openEdit = (rec: any, method?: string) => {
     const mth = method || rec.ndt_type || '';
@@ -129,7 +113,6 @@ const NDTStatus: React.FC = () => {
     });
     setEditOpen(true);
     setEditRow(rec);
-    setRepairWorkOverride(false);
   };
 
   const ensureEdit = async (finalId: number, method?: string, groupKeys?: string[], currentKey?: string) => {
@@ -299,15 +282,6 @@ const NDTStatus: React.FC = () => {
     }
   };
 
-  const statusColor = (status: string) => {
-    const s = (status || '').toLowerCase();
-    if (s === 'accepted') return 'success';
-    if (s === 'pending') return 'warning';
-    if (s === 'rejected') return 'error';
-    return 'default';
-  };
-
-  const allMethods = ['RT','UT','MT','PT','PAUT'];
   const requestedMethods = useMemo(() => {
     const methodSet = new Set<string>();
     (requests || []).forEach((r: NDTRequest) => {
@@ -315,19 +289,18 @@ const NDTStatus: React.FC = () => {
     });
     (rows || []).forEach((s: NDTStatusRecord) => {
       const parts = (s.ndt_type || '')
-        .split(/[,;\/\s]+/)
+        .split(/[,;/\s]+/)
         .map((x) => x.trim())
         .filter(Boolean);
       if (!parts.length && s.ndt_type) methodSet.add(s.ndt_type);
       parts.forEach((p) => methodSet.add(p));
     });
     return Array.from(methodSet).sort((a, b) => {
-      const aIdx = allMethods.indexOf(a);
-      const bIdx = allMethods.indexOf(b);
+      const aIdx = ALL_METHODS.indexOf(a);
+      const bIdx = ALL_METHODS.indexOf(b);
       return (aIdx === -1 ? 99 : aIdx) - (bIdx === -1 ? 99 : bIdx);
     });
   }, [requests, rows]);
-  const requestedFinalIds = useMemo(() => new Set<number>((requests || []).map((r: NDTRequest) => r.final_id as number).filter(Boolean)), [requests]);
   const statusByFinal = useMemo<Record<number, NDTStatusRecord>>(() => {
     const m: Record<number, NDTStatusRecord> = {};
     rows.forEach((r: NDTStatusRecord) => { m[r.final_id] = r; });
@@ -362,7 +335,6 @@ const NDTStatus: React.FC = () => {
     });
     return m;
   }, [tests]);
-  const methodOrder: Record<string, number> = { RT: 0, UT: 1, MT: 2, PT: 3, PAUT: 4 };
   const makeKey = (system?: string, line?: string, spool?: string, joint?: string, method?: string) => `${(system || '').trim()}-${(line || '').trim()}-${(spool || '').trim()}-${(joint || '').trim()}-${(method || '').trim()}`;
   interface DisplayRow {
     final_id: number;
@@ -382,7 +354,6 @@ const NDTStatus: React.FC = () => {
     block_no?: string;
   }
   const displayRows = useMemo<DisplayRow[]>(() => {
-    const isPipe = isPipeProject(selectedProject?.project_type);
     const best = new Map<string, DisplayRow>();
     const score = (x: DisplayRow) => {
       let sc = 0;
@@ -425,7 +396,7 @@ const NDTStatus: React.FC = () => {
       (reqMethodsByFinal.get(s.final_id) || new Set<string>()).forEach((m) => allowed.add(m));
       (testMethodsByFinal.get(s.final_id) || new Set<string>()).forEach((m) => allowed.add(m));
       const fm = (s.ndt_type || '').trim();
-      const tokens = fm.split(/[,;\/\s]+/).map((x) => x.trim()).filter(Boolean);
+      const tokens = fm.split(/[,;/\s]+/).map((x) => x.trim()).filter(Boolean);
       if (!allowed.size && tokens.length === 1) allowed.add(tokens[0]);
       if (!allowed.size && fm && !tokens.length) allowed.add(fm);
       const isSingleMethod = allowed.size === 1;
@@ -559,8 +530,8 @@ const NDTStatus: React.FC = () => {
     
     // Sort the filtered rows
     filteredRows.sort((a, b) => {
-      const am = methodOrder[a.method || ''] ?? 99;
-      const bm = methodOrder[b.method || ''] ?? 99;
+      const am = METHOD_ORDER[a.method || ''] ?? 99;
+      const bm = METHOD_ORDER[b.method || ''] ?? 99;
       if (am !== bm) return am - bm;
       const aKey = `${a.line_no || ''}-${a.spool_no || ''}-${a.joint_no || ''}`;
       const bKey = `${b.line_no || ''}-${b.spool_no || ''}-${b.joint_no || ''}`;
@@ -568,7 +539,7 @@ const NDTStatus: React.FC = () => {
     });
     
     return filteredRows;
-  }, [requests, rows, tests, statusByFinal, finalById, methodFilter, testsByKey, searchLineNo, searchSpoolNo, searchJointNo, searchReportNo, searchResult, selectedProject?.project_type]);
+  }, [requests, rows, tests, statusByFinal, finalById, methodFilter, testsByKey, searchLineNo, searchSpoolNo, searchJointNo, searchReportNo, searchResult, isStructureProject, reqMethodsByFinal, testMethodsByFinal]);
 
   const duplicateKeys = useMemo(() => {
     const counts = new Map<string, number>();
@@ -644,7 +615,7 @@ const NDTStatus: React.FC = () => {
     (rows || []).forEach((rec: NDTStatusRecord) => {
       const rawMethod = (rec.ndt_type || '').trim().toUpperCase();
       if (!rawMethod) return;
-      rawMethod.split(/[,;\/\s]+/).map(m => m.trim()).filter(m => m).forEach(method => {
+      rawMethod.split(/[,;/\s]+/).map(m => m.trim()).filter(m => m).forEach(method => {
         const key = `${rec.final_id}_${method}`;
         const value = (rec.ndt_result || '').toLowerCase() === 'rejected'
           ? Math.max(Number(rec.rejected_length) || 0, 0)
@@ -723,7 +694,7 @@ const NDTStatus: React.FC = () => {
       if (!rawMethod) return;
       
       // Handle multiple methods separated by commas/semicolons
-      const methods = rawMethod.split(/[,;\/\s]+/).map(m => m.trim()).filter(m => m);
+      const methods = rawMethod.split(/[,;/\s]+/).map(m => m.trim()).filter(m => m);
       
       methods.forEach(method => {
         const isJointMethod = jointBasedMethods.includes(method);

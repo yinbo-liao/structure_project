@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { 
   Container, Typography, Box, Paper, Button, Table, TableHead, TableRow, TableCell, TableBody, 
   Dialog, DialogTitle, DialogContent, DialogActions, Grid, TextField, Chip, MenuItem,
@@ -67,7 +67,15 @@ const ProjectManagement: React.FC = () => {
     severity: 'info'
   });
 
-  const load = async () => {
+  const showSnackbar = useCallback((message: string, severity: 'success' | 'error' | 'info' | 'warning') => {
+    setSnackbar({
+      open: true,
+      message,
+      severity
+    });
+  }, []);
+
+  const load = useCallback(async () => {
     if (!user || user.role !== 'admin') return;
     setLoading(true);
     try {
@@ -78,19 +86,11 @@ const ProjectManagement: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user, showSnackbar]);
 
   useEffect(() => {
     load();
-  }, [user]);
-
-  const showSnackbar = (message: string, severity: 'success' | 'error' | 'info' | 'warning') => {
-    setSnackbar({
-      open: true,
-      message,
-      severity
-    });
-  };
+  }, [load]);
 
   const handleOpenCreate = () => {
     setForm(EMPTY_FORM);

@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Container, Typography, Box, Paper, Button, Table, TableHead, TableRow, TableCell, TableBody, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Grid, MenuItem, Chip, Checkbox, FormControlLabel, IconButton, Alert } from '@mui/material';
-import { Person, Engineering, Add, Assignment, Refresh, LockReset, LockOpen } from '@mui/icons-material';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Container, Typography, Box, Paper, Button, Table, TableHead, TableRow, TableCell, TableBody, Dialog, DialogTitle, DialogContent, DialogActions, TextField, Grid, MenuItem, Chip, Checkbox, FormControlLabel, Alert } from '@mui/material';
+import { Person, Add, Assignment, LockReset, LockOpen } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 
@@ -57,7 +57,7 @@ const UserManagement: React.FC = () => {
     }
   };
 
-  const load = async () => {
+  const load = useCallback(async () => {
     if (user?.role !== 'admin') return;
     setLoading(true);
     try {
@@ -73,7 +73,7 @@ const UserManagement: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user]);
 
   const handleUnlock = async (u: User) => {
     setActionMessage(null);
@@ -89,7 +89,7 @@ const UserManagement: React.FC = () => {
 
   useEffect(() => {
     load();
-  }, [user]);
+  }, [load]);
 
   if (!user || user.role !== 'admin') {
     return (

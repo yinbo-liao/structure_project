@@ -1,9 +1,10 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import StructureFitUpInspection from './StructureFitUpInspection';
 import ApiService from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
 
 expect.extend(toHaveNoViolations);
 
@@ -28,7 +29,6 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
-import { useAuth } from '../../contexts/AuthContext';
 
 const project = { id: 1, name: 'Test Project', code: 'TP', project_type: 'structure' };
 
@@ -77,16 +77,17 @@ describe('Structure fit-up final inspection highlight', () => {
       { id: 10, fitup_id: 1, project_id: 1, joint_no: 'J-1' },
     ]);
 
-    const { container } = render(<StructureFitUpInspection />);
+    render(<StructureFitUpInspection />);
 
     expect(await screen.findByText('Final inspection completed')).toBeInTheDocument();
-    await waitFor(() => expect(
-      container.querySelectorAll('[data-has-final-inspection="true"]').length
-    ).toBe(1));
-
-    const highlighted = container.querySelector('[data-has-final-inspection="true"]');
-    expect(highlighted).toHaveTextContent('J-1');
-    expect(container.querySelectorAll('tbody tr').length).toBe(2);
+    const rows = await screen.findAllByRole('row');
+    const highlighted = rows.filter(
+      (row) => row.getAttribute('data-has-final-inspection') === 'true'
+    );
+    expect(highlighted).toHaveLength(1);
+    expect(highlighted[0]).toHaveTextContent('J-1');
+    // header row + two records
+    expect(rows.length).toBe(3);
   });
 
   test('has no accessibility violations once loaded', async () => {

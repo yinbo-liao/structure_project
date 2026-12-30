@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import Dashboard from './Dashboard';
 import ApiService from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
 
 // Mock the API service
 jest.mock('../../services/api', () => ({
@@ -14,7 +15,6 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
-import { useAuth } from '../../contexts/AuthContext';
 
 // Mock data
 const mockProject = {

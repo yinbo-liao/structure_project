@@ -4,6 +4,7 @@ import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import NDTStatus from './NDTStatus';
 import ApiService from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
 
 expect.extend(toHaveNoViolations);
 
@@ -24,7 +25,6 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
-import { useAuth } from '../../contexts/AuthContext';
 
 const project = { id: 1, name: 'Test Project', code: 'TP', project_type: 'structure' };
 
@@ -189,7 +189,7 @@ describe('NDT status inline editing', () => {
   test('has no accessibility violations once loaded', async () => {
     const { container } = render(<NDTStatus />);
 
-    await waitFor(() => expect(container.querySelector('table')).toBeTruthy());
+    expect((await screen.findAllByRole('table')).length).toBeGreaterThan(0);
 
     expect(await axe(container)).toHaveNoViolations();
   });

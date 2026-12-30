@@ -4,6 +4,7 @@ import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import NDTRequests from './NDTRequests';
 import ApiService from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
 
 expect.extend(toHaveNoViolations);
 
@@ -23,7 +24,6 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
-import { useAuth } from '../../contexts/AuthContext';
 
 const project = { id: 1, name: 'Test Project', code: 'TP', project_type: 'structure' };
 

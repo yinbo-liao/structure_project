@@ -265,22 +265,6 @@ export interface NDTJointStatus {
   final_status: string;
 }
 
-export interface MaterialInspection {
-  id: number;
-  project_id: number;
-  piece_mark_no: string;
-  material_type?: string;
-  grade?: string;
-  thickness?: string;
-  heat_no?: string;
-  inspection_date?: string;
-  report_no?: string;
-  result?: string;
-  remarks?: string;
-  inspector_name?: string;
-  created_at: string;
-}
-
 export interface AISummaryResponse {
   summary: string;
   insights: string[];

@@ -206,7 +206,6 @@ const WelderRegister: React.FC = () => {
   };
 
   const activeWelders = items.filter(item => item.status === 'active');
-  const invalidWelders = items.filter(item => item.status === 'invalid');
   const pipeWelders = items.filter(item => item.qualification?.toLowerCase() === 'pipe');
   const structureWelders = items.filter(item => item.qualification?.toLowerCase() === 'structure');
 
@@ -238,11 +237,11 @@ const WelderRegister: React.FC = () => {
               startIcon={<Upload />}
               component="label"
               disabled={uploading || !selectedProject}
-              aria-label="Upload welder CSV or Excel"
             >
               {uploading ? 'Uploading…' : 'Upload CSV/XLSX'}
               <input
                 hidden
+                aria-label="Upload welder CSV or Excel"
                 type="file"
                 accept=".csv,.xlsx,.xls"
                 onChange={async (e) => {

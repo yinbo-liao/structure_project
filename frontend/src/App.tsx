@@ -233,27 +233,27 @@ const AppContent: React.FC = () => {
           
           {/* Management Routes - Admin Only */}
           <Route path="/user-management" element={
-            <ProtectedRoute>
+            <AdminRoute>
               <Layout>
                 <UserManagement />
               </Layout>
-            </ProtectedRoute>
+            </AdminRoute>
           } />
           
           <Route path="/project-management" element={
-            <ProtectedRoute>
+            <AdminRoute>
               <Layout>
                 <ProjectManagement />
               </Layout>
-            </ProtectedRoute>
+            </AdminRoute>
           } />
           
           <Route path="/audit-logs" element={
-            <ProtectedRoute>
+            <AdminRoute>
               <Layout>
                 <AuditLogs />
               </Layout>
-            </ProtectedRoute>
+            </AdminRoute>
           } />
 
           {/* Catch all route */}

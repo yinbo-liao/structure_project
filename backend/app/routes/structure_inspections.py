@@ -515,6 +515,25 @@ def get_structure_material_register(
     
     return query.offset(skip).limit(limit).all()
 
+@router.get("/structure/material-register/{piece_mark_no}/lookup", response_model=StructureMaterialRegisterSchema)
+def lookup_structure_material_by_piece_mark(
+    piece_mark_no: str,
+    project_id: int = Query(...),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user)
+):
+    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    ensure_project_access(db, current_user, project.id)
+    material = db.query(StructureMaterialRegister).filter(
+        StructureMaterialRegister.project_id == project_id,
+        StructureMaterialRegister.piece_mark_no == piece_mark_no,
+    ).first()
+    if not material:
+        raise HTTPException(status_code=404, detail="Material not found")
+    return material
+
 @router.post("/structure/material-register", response_model=StructureMaterialRegisterSchema)
 def create_structure_material_register(
     material: StructureMaterialRegisterCreate,
@@ -2422,7 +2441,7 @@ def get_structure_ndt_requirements(
     ensure_project_access(db, current_user, project.id)
     
     requirements = db.query(NDTRequirement).filter(NDTRequirement.project_id == project_id).all()
-    return [{"method": req.method, "required": req.required} for req in requirements]
+    return [{"id": req.id, "project_id": req.project_id, "method": req.method, "required": req.required} for req in requirements]
 
 @router.post("/structure/ndt-requirements", response_model=dict)
 def create_structure_ndt_requirement(
@@ -2440,7 +2459,27 @@ def create_structure_ndt_requirement(
     db.add(requirement)
     db.commit()
     db.refresh(requirement)
-    return {"method": requirement.method, "required": requirement.required}
+    return {"id": requirement.id, "project_id": requirement.project_id, "method": requirement.method, "required": requirement.required}
+
+@router.delete("/structure/ndt-requirements/{req_id}")
+def delete_structure_ndt_requirement(
+    req_id: int,
+    project_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(require_editor)
+):
+    requirement = db.query(NDTRequirement).filter(NDTRequirement.id == req_id).first()
+    if not requirement:
+        raise HTTPException(status_code=404, detail="NDT requirement not found")
+    if project_id is not None and requirement.project_id != project_id:
+        raise HTTPException(status_code=404, detail="NDT requirement not found in project")
+    project = db.query(ProjectModel).filter(ProjectModel.id == requirement.project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    ensure_project_access(db, current_user, project.id)
+    db.delete(requirement)
+    db.commit()
+    return {"message": "NDT requirement deleted"}
 
 # General Registers (WPS & Welder) — structure-only app exposure
 @router.get("/wps-register")
@@ -3060,6 +3099,53 @@ def download_structure_material_excel_template(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate template: {str(e)}")
 
+def _build_ndt_status_record_from_final(db: Session, final: StructureFinalInspection) -> StructureNDTStatusRecord:
+    """Build (unsaved) NDT status record from a final inspection + its fit-up."""
+    fitup = None
+    if final.fitup_id:
+        fitup = db.query(StructureFitUpInspection).filter(StructureFitUpInspection.id == final.fitup_id).first()
+
+    new_rec = StructureNDTStatusRecord(
+        project_id=final.project_id,
+        final_id=final.id,
+        block_no=getattr(final, 'block_no', None),
+        draw_no=getattr(final, 'draw_no', None),
+        joint_no=getattr(final, 'joint_no', None),
+        structure_category=getattr(final, 'structure_category', None),
+        page_no=getattr(final, 'page_no', None),
+        # Try to get drawing_rev from fitup if available
+        drawing_rev=getattr(fitup, 'drawing_rev', None) if fitup else None,
+        # Calculate thickness from fitup
+        thickness=(fitup.master_joint.thickness if fitup and fitup.master_joint else (fitup.part1_thickness or fitup.part2_thickness) if fitup else None),
+        weld_type=getattr(final, 'weld_type', None),
+        welder_no=getattr(final, 'welder_no', None),
+        # Use weld_length from final if available, otherwise None
+        weld_length=getattr(final, 'weld_length', None),
+        weld_site=getattr(final, 'weld_site', None),
+        ndt_type=getattr(final, 'ndt_type', None),
+        ndt_report_no=getattr(final, 'final_report_no', None),
+        ndt_result=getattr(final, 'final_result', None),
+        rejected_length=0.0,
+        # Set test_length to weld_length if available
+        test_length=getattr(final, 'weld_length', None)
+    )
+
+    if fitup:
+        if not new_rec.block_no and getattr(fitup, 'block_no', None):
+            new_rec.block_no = fitup.block_no
+        if not new_rec.draw_no and getattr(fitup, 'draw_no', None):
+            new_rec.draw_no = fitup.draw_no
+        if not new_rec.structure_category and getattr(fitup, 'structure_category', None):
+            new_rec.structure_category = fitup.structure_category
+        if not new_rec.page_no and getattr(fitup, 'page_no', None):
+            new_rec.page_no = fitup.page_no
+        if not new_rec.drawing_rev and getattr(fitup, 'drawing_rev', None):
+            new_rec.drawing_rev = fitup.drawing_rev
+        if not new_rec.weld_site and getattr(fitup, 'weld_site', None):
+            new_rec.weld_site = fitup.weld_site
+    return new_rec
+
+
 @router.post("/structure/ndt-status-records/ensure", response_model=StructureNDTStatusRecordSchema)
 def ensure_structure_ndt_status_record(
     final_id: int,
@@ -3083,68 +3169,104 @@ def ensure_structure_ndt_status_record(
             raise HTTPException(status_code=404, detail="Structure Final Inspection not found")
         ensure_project_access(db, current_user, final.project_id)
 
-        # Try to get fitup details for additional information
-        fitup = None
-        if final.fitup_id:
-            fitup = db.query(StructureFitUpInspection).filter(StructureFitUpInspection.id == final.fitup_id).first()
-        
-        # Create new record with safe defaults for missing fields
-        new_rec = StructureNDTStatusRecord(
-            project_id=final.project_id,
-            final_id=final.id,
-            block_no=getattr(final, 'block_no', None),
-            draw_no=getattr(final, 'draw_no', None),
-            joint_no=getattr(final, 'joint_no', None),
-            structure_category=getattr(final, 'structure_category', None),
-            page_no=getattr(final, 'page_no', None),
-            # Try to get drawing_rev from fitup if available
-            drawing_rev=getattr(fitup, 'drawing_rev', None) if fitup else None,
-            # Calculate thickness from fitup
-            thickness=(fitup.master_joint.thickness if fitup and fitup.master_joint else (fitup.part1_thickness or fitup.part2_thickness) if fitup else None),
-            weld_type=getattr(final, 'weld_type', None),
-            welder_no=getattr(final, 'welder_no', None),
-            # Use weld_length from final if available, otherwise None
-            weld_length=getattr(final, 'weld_length', None),
-            weld_site=getattr(final, 'weld_site', None),
-            ndt_type=getattr(final, 'ndt_type', None),
-            ndt_report_no=getattr(final, 'final_report_no', None),
-            ndt_result=getattr(final, 'final_result', None),
-            rejected_length=0.0,
-            # Set test_length to weld_length if available
-            test_length=getattr(final, 'weld_length', None)
-        )
-        
-        # If we have fitup, try to get additional fields
-        if fitup:
-            if not new_rec.block_no and getattr(fitup, 'block_no', None):
-                new_rec.block_no = fitup.block_no
-            if not new_rec.draw_no and getattr(fitup, 'draw_no', None):
-                new_rec.draw_no = fitup.draw_no
-            if not new_rec.structure_category and getattr(fitup, 'structure_category', None):
-                new_rec.structure_category = fitup.structure_category
-            if not new_rec.page_no and getattr(fitup, 'page_no', None):
-                new_rec.page_no = fitup.page_no
-            if not new_rec.drawing_rev and getattr(fitup, 'drawing_rev', None):
-                new_rec.drawing_rev = fitup.drawing_rev
-            if not new_rec.weld_site and getattr(fitup, 'weld_site', None):
-                new_rec.weld_site = fitup.weld_site
-        
+        new_rec = _build_ndt_status_record_from_final(db, final)
         db.add(new_rec)
         db.commit()
         db.refresh(new_rec)
         return new_rec
-        
+
     except HTTPException:
         raise
     except Exception as e:
+        db.rollback()
         print(f"Error ensuring NDT status record: {e}")
         # Provide more specific error message
         error_detail = f"Failed to create NDT status record: {str(e)}"
-        if "NOT NULL constraint" in str(e):
+        if "NOT NULL constraint" in str(error_detail):
             error_detail = "Missing required fields to create NDT status record. Please ensure the final inspection has all required joint information."
-        elif "foreign key constraint" in str(e):
+        elif "foreign key constraint" in str(error_detail):
             error_detail = "Invalid final inspection reference."
         raise HTTPException(status_code=500, detail=error_detail)
+
+
+@router.post("/structure/ndt-status-records/cleanup-orphaned")
+def cleanup_orphaned_ndt_status_records(
+    project_id: int = Query(...),
+    dry_run: bool = Query(True),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(require_editor)
+):
+    """Find (and optionally delete) NDT status records whose final inspection no longer exists."""
+    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    ensure_project_access(db, current_user, project_id)
+
+    records = db.query(StructureNDTStatusRecord).filter(
+        StructureNDTStatusRecord.project_id == project_id
+    ).all()
+    final_ids = {
+        row[0]
+        for row in db.query(StructureFinalInspection.id).filter(
+            StructureFinalInspection.project_id == project_id
+        ).all()
+    }
+    orphaned = [rec for rec in records if rec.final_id not in final_ids]
+
+    if not dry_run and orphaned:
+        for rec in orphaned:
+            db.delete(rec)
+        db.commit()
+
+    return {
+        "dry_run": dry_run,
+        "total_records": len(records),
+        "orphaned_count": len(orphaned),
+        "records": [
+            {
+                "id": rec.id,
+                "final_id": rec.final_id,
+                "joint_no": rec.joint_no,
+                "ndt_type": rec.ndt_type,
+            }
+            for rec in orphaned
+        ],
+    }
+
+
+@router.post("/structure/ndt-status-records/backfill")
+def backfill_ndt_status_records(
+    project_id: int = Query(...),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(require_editor)
+):
+    """Create NDT status records for final inspections in the project that have none."""
+    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    ensure_project_access(db, current_user, project_id)
+
+    existing_final_ids = {
+        row[0]
+        for row in db.query(StructureNDTStatusRecord.final_id).filter(
+            StructureNDTStatusRecord.project_id == project_id
+        ).all()
+    }
+    finals = db.query(StructureFinalInspection).filter(
+        StructureFinalInspection.project_id == project_id
+    ).all()
+    created = 0
+    try:
+        for final in finals:
+            if final.id in existing_final_ids:
+                continue
+            db.add(_build_ndt_status_record_from_final(db, final))
+            created += 1
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"Failed to backfill NDT status records: {str(e)}")
+    return {"created": created}
 
 @router.put("/structure/ndt-status-records/{record_id}", response_model=StructureNDTStatusRecordSchema)
 def update_structure_ndt_status_record(

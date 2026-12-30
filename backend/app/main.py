@@ -398,22 +398,38 @@ async def startup_event():
         _ensure_default_users()
     logger.info("Application startup completed successfully")
 
+def resolve_allow_origins(environment: str, origins_env: str | None) -> list:
+    """CORS allowlist.
+
+    Development keeps the local CRA origins. Production only trusts what
+    ``ALLOW_ORIGINS`` lists (the nginx edge serves the SPA and API from the
+    same origin, so it needs none); falling back to localhost in production
+    would be misleading, and ``*`` is dropped because credentials are allowed.
+    """
+    if origins_env:
+        origins = [o.strip() for o in origins_env.split(",") if o.strip()]
+        if "*" in origins:
+            logger.warning("Ignoring wildcard '*' in ALLOW_ORIGINS (credentials are allowed)")
+            origins = [o for o in origins if o != "*"]
+        return origins
+    if (environment or "").lower() == "production":
+        logger.warning("ALLOW_ORIGINS not set in production; cross-origin browser requests are disabled")
+        return []
+    return [
+        "http://localhost:3000",
+        "http://localhost:3001",
+        "http://localhost:5000",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:3001",
+        "http://127.0.0.1:5000",
+    ]
+
+
 # CORS middleware - restrict origins in production
-origins_env = os.getenv("ALLOW_ORIGINS")
-_environment = os.getenv("ENVIRONMENT", "development")
-allow_origins = [
-    "http://localhost:3000",
-    "http://localhost:3001",
-    "http://localhost:5000",
-    "http://127.0.0.1:3000",
-    "http://127.0.0.1:3001",
-    "http://127.0.0.1:5000",
-]
-if origins_env:
-    try:
-        allow_origins = [o.strip() for o in origins_env.split(",") if o.strip()]
-    except Exception:
-        pass
+allow_origins = resolve_allow_origins(
+    os.getenv("ENVIRONMENT", "development"),
+    os.getenv("ALLOW_ORIGINS"),
+)
 
 app.add_middleware(
     CORSMiddleware,

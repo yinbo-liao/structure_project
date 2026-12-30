@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Container, Typography, Box, Paper, Chip, Button, TextField, MenuItem, Snackbar, Alert } from '@mui/material';
 import { DeleteNDTRequestDialog, NDTRequestFormDialog } from './NDTRequestDialogs';
 import { NDTDraft, NDTRequiredEntry, NDTRequestsTable } from './NDTRequestsTable';
@@ -9,6 +9,8 @@ import ApiService from '../../services/api';
 import { downloadCsv } from '../../utils/csv';
 import { canonicalNdtMethod, findDuplicateRequestGroups, ndtRequestKey } from '../../utils/ndtRequests';
 import { NDTRequest, FinalInspection } from '../../types';
+
+const METHOD_ORDER = ['RT', 'UT', 'PT', 'MPI', 'FT', 'PMI'];
 
 const NDTRequests: React.FC = () => {
   const { selectedProject, canEdit } = useAuth();
@@ -29,12 +31,11 @@ const NDTRequests: React.FC = () => {
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<{ contractor: string; department: string; requirement: string; weld_process: string }>({ contractor: 'GW', department: 'structure', requirement: 'full joint', weld_process: 'GTAW' });
   const contractorOptions = useMemo(() => ['Merlion', 'Renu-ndt', 'Jasscan NDT', 'A start NDT', 'GW', 'TOM'], []);
-  const methodOrder = ['RT','UT','PT','MPI','FT','PMI'];
   const [requiredMethods, setRequiredMethods] = useState<Set<string>>(new Set());
   const [drafts, setDrafts] = useState<Record<string, NDTDraft>>({});
   const setDraft = (key: string, field: keyof NDTDraft, value: string) =>
     setDrafts(prev => ({ ...prev, [key]: { ...prev[key], [field]: value } }));
-  const keyOf = (r: any) => ndtRequestKey(selectedProject?.id, r);
+  const keyOf = useCallback((r: any) => ndtRequestKey(selectedProject?.id, r), [selectedProject?.id]);
   const finalOptions = useMemo(() => finals.map(fi => ({
     id: fi.id,
     label: `${fi.line_no || '-'}-${fi.spool_no || '-'}-${fi.joint_no || '-'}`,
@@ -43,7 +44,7 @@ const NDTRequests: React.FC = () => {
 
   // Always call hooks; render fallback inside JSX when no project is selected
 
-  const load = async () => {
+  const load = useCallback(async () => {
     if (!selectedProject) return;
     setLoading(true);
     setLoadError(null);
@@ -91,19 +92,19 @@ const NDTRequests: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedProject, keyOf]);
 
-  useEffect(() => { load(); }, [selectedProject]);
+  useEffect(() => { load(); }, [load]);
 
   // Single source of truth: load() handles finals fetching with error tolerance
 
-  const existingKeys = useMemo(() => new Set(rows.map(keyOf)), [rows, selectedProject]);
+  const existingKeys = useMemo(() => new Set(rows.map(keyOf)), [rows, keyOf]);
 
   const existingMap = useMemo(() => {
     const m = new Map<string, any>();
     rows.forEach(r => m.set(keyOf(r), r));
     return m;
-  }, [rows, selectedProject]);
+  }, [rows, keyOf]);
 
   const duplicateGroups = useMemo(
     () => findDuplicateRequestGroups(rows as any[], selectedProject?.id),
@@ -137,20 +138,19 @@ const NDTRequests: React.FC = () => {
     return out;
   }, [finals, selectedProject, existingKeys, requiredMethods, existingByFinalMethod]);
 
-  const missingRequired = useMemo(() => requiredFromFinals.filter(e => !e.exists), [requiredFromFinals]);
   const methodOptions = useMemo(() => {
     const set = new Set<string>();
     requiredFromFinals.forEach(e => set.add(e.method));
     rows.forEach(r => { if (r.ndt_type) set.add(canonicalNdtMethod(r.ndt_type)); });
     const opts = Array.from(set);
-    opts.sort((a,b) => methodOrder.indexOf(a) - methodOrder.indexOf(b));
+    opts.sort((a,b) => METHOD_ORDER.indexOf(a) - METHOD_ORDER.indexOf(b));
     return ['All', ...opts];
   }, [requiredFromFinals, rows]);
   const filteredRequired = useMemo(() => {
     const base = requiredFromFinals.filter(e => !e.exists);
     const list = methodFilter === 'All' ? base : base.filter(e => e.method === methodFilter);
     const idx = (m: string) => {
-      const i = methodOrder.indexOf(m);
+      const i = METHOD_ORDER.indexOf(m);
       return i === -1 ? Number.MAX_SAFE_INTEGER : i;
     };
     return [...list].sort((a,b) => {
@@ -219,22 +219,6 @@ const NDTRequests: React.FC = () => {
       csvRows
     );
   };
-
-  const requestsViewRows = useMemo(() => {
-    const base = methodFilter === 'All' ? rows : rows.filter(r => canonicalNdtMethod(r.ndt_type || '') === methodFilter);
-    const idx = (m: string) => {
-      const i = methodOrder.indexOf(m);
-      return i === -1 ? Number.MAX_SAFE_INTEGER : i;
-    };
-    return [...base].sort((a,b) => {
-      const ai = idx(canonicalNdtMethod(a.ndt_type || ''));
-      const bi = idx(canonicalNdtMethod(b.ndt_type || ''));
-      if (ai !== bi) return ai - bi;
-      const aj = `${a.block_no || ''}-${a.joint_no || ''}`;
-      const bj = `${b.block_no || ''}-${b.joint_no || ''}`;
-      return aj.localeCompare(bj);
-    });
-  }, [rows, methodFilter]);
 
   const createFromFinal = async (e: { final: FinalInspection; method: string }) => {
     if (!selectedProject) return;
@@ -316,25 +300,6 @@ const NDTRequests: React.FC = () => {
         setSnackSeverity('error');
         setSnackOpen(true);
       }
-    }
-  };
-
-  const generateMissing = async () => {
-    if (!selectedProject) return;
-    try {
-      for (const e of missingRequired) {
-        try {
-          await createFromFinal(e);
-        } catch (err) {}
-      }
-      setSnackMsg('Generated missing NDT requests');
-      setSnackSeverity('success');
-      setSnackOpen(true);
-      await load();
-    } catch (e: any) {
-      setSnackMsg(e?.response?.data?.detail || 'Failed to generate requests');
-      setSnackSeverity('error');
-      setSnackOpen(true);
     }
   };
 
@@ -442,11 +407,6 @@ const NDTRequests: React.FC = () => {
     }
   };
 
-  const updateStatus = async (id: number, status: string) => {
-    await ApiService.updateStructureNDTStatus(selectedProject!.id, id, status);
-    load();
-  };
-
   const submit = async () => {
     if (!selectedProject) return;
     if (!form.final_id) {
@@ -477,7 +437,7 @@ const NDTRequests: React.FC = () => {
         await ApiService.updateStructureNDTRequest(selectedProject!.id, editingId, payload);
       } else {
         try {
-          const created = await ApiService.createStructureNDTRequest(selectedProject!.id, payload);
+          await ApiService.createStructureNDTRequest(selectedProject!.id, payload);
         } catch (err: any) {
           const detail = err?.response?.data?.detail;
           let msg = '';
@@ -528,33 +488,6 @@ const NDTRequests: React.FC = () => {
     }
   };
 
-  const onEdit = (r: NDTRequest) => {
-    setForm({
-      final_id: (r as any).final_id,
-      contractor: r.contractor,
-      department: r.department,
-      requirement: r.requirement,
-      ndt_type: r.ndt_type,
-      ndt_report_no: (r as any).ndt_report_no,
-      ndt_result: (r as any).ndt_result,
-      request_time: r.request_time,
-      test_time: r.test_time,
-      system_no: r.system_no,
-      line_no: r.line_no,
-      spool_no: r.spool_no,
-      joint_no: r.joint_no,
-      weld_type: r.weld_type,
-      welder_no: r.welder_no,
-      weld_process: r.weld_process as any,
-      weld_size: r.weld_size,
-      detail_description: r.detail_description,
-      status: r.status,
-      inspection_category: r.inspection_category || 'type-I'
-    });
-    setEditingId(r.id);
-    setOpen(true);
-  };
-
   const onDelete = async (id: number) => {
     try {
       await ApiService.deleteStructureNDTRequest(selectedProject!.id, id);
@@ -567,11 +500,6 @@ const NDTRequests: React.FC = () => {
       setSnackSeverity('error');
       setSnackOpen(true);
     }
-  };
-
-  const openDeleteDialog = (row: NDTRequest) => {
-    setDeleteRow(row);
-    setDeleteOpen(true);
   };
 
   const confirmDelete = async () => {

@@ -177,11 +177,11 @@ const WPSRegister: React.FC = () => {
               startIcon={<Upload />}
               component="label"
               disabled={uploading || !selectedProject}
-              aria-label="Upload WPS CSV or Excel"
             >
               {uploading ? 'Uploading…' : 'Upload CSV/XLSX'}
               <input
                 hidden
+                aria-label="Upload WPS CSV or Excel"
                 type="file"
                 accept=".csv,.xlsx,.xls"
                 onChange={async (e) => {

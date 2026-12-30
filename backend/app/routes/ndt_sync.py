@@ -99,6 +99,29 @@ async def sync_project_ndt(
     
     return result
 
+# NOTE: declared before "/sync/{project_id}" — otherwise "all" is captured by the
+# int path parameter route and the request fails with 422.
+@router.post("/sync/all")
+async def sync_all_projects_ndt(
+    background_tasks: BackgroundTasks,
+    current_user = Depends(get_current_user),
+    db: Session = Depends(get_db)
+) -> Dict[str, Any]:
+    """
+    Sync NDT data for all projects
+    Runs in background due to potentially large volume
+    """
+    # Only admin can access
+    if user_role_value(current_user) != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    sync_service = NDTSyncService(db)
+
+    # Run synchronously for now, but could be moved to background
+    result = sync_service.sync_all_projects()
+
+    return result
+
 @router.post("/sync/{project_id}")
 async def sync_project_ndt_frontend(
     project_id: int,
@@ -122,27 +145,6 @@ async def auto_sync_project_ndt(
     Auto Sync NDT data for all joints in a project (Frontend Alias)
     """
     return await sync_project_ndt(project_id, background_tasks, current_user, db)
-
-@router.post("/sync/all")
-async def sync_all_projects_ndt(
-    background_tasks: BackgroundTasks,
-    current_user = Depends(get_current_user),
-    db: Session = Depends(get_db)
-) -> Dict[str, Any]:
-    """
-    Sync NDT data for all projects
-    Runs in background due to potentially large volume
-    """
-    # Only admin can access
-    if user_role_value(current_user) != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
-    
-    sync_service = NDTSyncService(db)
-    
-    # Run synchronously for now, but could be moved to background
-    result = sync_service.sync_all_projects()
-    
-    return result
 
 @router.get("/config")
 async def get_sync_config(

@@ -1,37 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import {
-  Container,
-  Typography,
-  Box,
-  Button,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Chip,
-  IconButton,
-  CircularProgress,
-  Alert,
-  Card,
-  CardContent,
-  Grid,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  TextField,
-  MenuItem,
-  FormControl,
-  InputLabel,
-  Select,
-  Checkbox,
-  Autocomplete,
-  ListItemText
-} from '@mui/material';
-import { Refresh, Add, Edit, Delete, Search, Clear, Download, Save, Close } from '@mui/icons-material';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Container, Typography, Box, Button, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Chip, IconButton, CircularProgress, Grid, Dialog, DialogTitle, DialogContent, DialogActions, TextField, MenuItem, FormControl, InputLabel, Select, Checkbox, Autocomplete, ListItemText } from '@mui/material';
+import { Add, Edit, Delete, Search, Clear, Download } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 import { FinalInspection as FinalInspectionType, FitUpInspection } from '../../types';
@@ -208,26 +177,7 @@ const StructureFinalInspection: React.FC = () => {
     );
   };
 
-  const applyFitupJoint = (fitupId: number) => {
-    const fu = fitupRecords.find(j => j.id === fitupId);
-    if (!fu) return;
-    
-    setFormData({
-      ...formData,
-      fitup_id: fu.id,
-      structure_category: fu.structure_category || '',
-      page_no: fu.page_no || '',
-      drawing_rev: fu.drawing_rev || '',
-      draw_no: fu.draw_no || '',
-      joint_no: fu.joint_no || '',
-      block_no: fu.block_no || '',
-      weld_type: fu.weld_type || '',
-      weld_length: fu.weld_length || 0,
-      inspection_category: fu.inspection_category || 'type-I'
-    });
-  };
-
-  const fetchFinalRecords = async () => {
+  const fetchFinalRecords = useCallback(async () => {
     if (!selectedProject) return;
     
     setLoading(true);
@@ -252,7 +202,7 @@ const StructureFinalInspection: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedProject]);
 
   const loadPendingFitups = async () => {
     if (!selectedProject) return;
@@ -307,7 +257,7 @@ const StructureFinalInspection: React.FC = () => {
       } catch {}
     };
     loadWelders();
-  }, [selectedProject]);
+  }, [selectedProject, fetchFinalRecords]);
 
   // Auto-lookup from Master Joint List based on Block No + Joint No
   useEffect(() => {

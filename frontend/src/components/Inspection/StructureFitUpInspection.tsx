@@ -1,36 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import {
-  Container,
-  Typography,
-  Box,
-  Button,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Chip,
-  IconButton,
-  Alert,
-  Card,
-  CardContent,
-  Grid,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  TextField,
-  MenuItem,
-  FormControl,
-  InputLabel,
-  Select,
-  FormControlLabel,
-  Checkbox,
-  Tooltip
-} from '@mui/material';
-import { Assignment, Refresh, Add, Edit, Delete, Warning, Info, Save, Cancel, Sync, Download } from '@mui/icons-material';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Container, Typography, Box, Button, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Chip, IconButton, Alert, Grid, Dialog, DialogTitle, DialogContent, DialogActions, TextField, MenuItem, FormControl, InputLabel, Select, Checkbox } from '@mui/material';
+import { Assignment, Refresh, Add, Edit, Delete, Info, Save, Cancel, Sync, Download } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 import { FitUpInspection as FitUpInspectionType, MaterialRegister as MaterialRegisterType, MasterJointList as MasterJointListType } from '../../types';
@@ -42,7 +12,7 @@ type NewFitUpInspection = Omit<FitUpInspectionType, 'id' | 'project_id' | 'creat
 };
 
 const StructureFitUpInspection: React.FC = () => {
-  const { selectedProject, user, canEdit, canDelete, isAdmin } = useAuth();
+  const { selectedProject, canEdit, canDelete } = useAuth();
   const [records, setRecords] = useState<FitUpInspectionType[]>([]);
   const [finalFitupIds, setFinalFitupIds] = useState<Set<number>>(new Set());
   const [materials, setMaterials] = useState<MaterialRegisterType[]>([]);
@@ -97,7 +67,7 @@ const StructureFitUpInspection: React.FC = () => {
     fit_up_result: []
   });
 
-  const fetchFitUpRecords = async () => {
+  const fetchFitUpRecords = useCallback(async () => {
     if (!selectedProject) return;
     
     setLoading(true);
@@ -129,7 +99,7 @@ const StructureFitUpInspection: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedProject]);
 
   const handleSyncMaterials = async () => {
     if (!selectedProject) return;
@@ -248,7 +218,7 @@ const StructureFitUpInspection: React.FC = () => {
       } catch {}
     };
     loadMasterJoints();
-  }, [selectedProject]);
+  }, [selectedProject, fetchFitUpRecords]);
 
   const handleAddClick = () => {
     fetchAvailableMasterJoints();
@@ -363,33 +333,6 @@ const StructureFitUpInspection: React.FC = () => {
     });
     setEditDialogOpen(true);
   };
-
-  const applyMaterial = (which: 1 | 2, piece: string) => {
-    const m = materials.find(x => (x.piece_mark_no || '').trim() === piece.trim());
-    if (!m) return;
-    if (which === 1) {
-      setFormData({
-        ...formData,
-        part1_piece_mark_no: piece,
-        part1_material_type: m.material_type || '',
-        part1_grade: m.grade || '',
-        part1_thickness: m.thickness || '',
-        part1_heat_no: m.heat_no || ''
-      });
-    } else {
-      setFormData({
-        ...formData,
-        part2_piece_mark_no: piece,
-        part2_material_type: m.material_type || '',
-        part2_grade: m.grade || '',
-        part2_thickness: m.thickness || '',
-        part2_heat_no: m.heat_no || ''
-      });
-    }
-  };
-
-  const keyFor = (obj: { system_no?: string; line_no?: string; spool_no?: string; joint_no?: string }) =>
-    `${(obj.system_no||'').trim()}-${(obj.line_no||'').trim()}-${(obj.spool_no||'').trim()}-${(obj.joint_no||'').trim()}`;
 
   // Structure-specific joint display function: draw_no + joint_no
   const getStructureJointDisplayText = (joint: MasterJointListType) => {

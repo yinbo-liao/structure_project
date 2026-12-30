@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import MaterialRegister from './MaterialRegister';
 import ApiService from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -18,7 +19,6 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
-import { useAuth } from '../../contexts/AuthContext';
 
 const project = { id: 1, name: 'Test Project', code: 'TP', project_type: 'structure' };
 

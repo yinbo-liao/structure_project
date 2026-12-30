@@ -31,7 +31,36 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         try {
           const response = await ApiService.verifyToken();
           if (response.valid && response.user) {
-            setUser(response.user);
+            // /verify-token returns a slim user without assigned_projects; load the
+            // full record so project access checks (and the persisted selected
+            // project) work after a page reload.
+            let currentUser = response.user;
+            try {
+              currentUser = await ApiService.getCurrentUser();
+            } catch {
+              // fall back to the slim verify-token user
+            }
+            setUser(currentUser);
+            // Restore the selected project BEFORE loading flips to false,
+            // otherwise ProjectRequiredRoute redirects to /projects on the
+            // first render after a reload.
+            const storedProject = localStorage.getItem('selectedProject');
+            if (storedProject) {
+              try {
+                const project = JSON.parse(storedProject);
+                const hasAccess = (Array.isArray(currentUser.assigned_projects) &&
+                  currentUser.assigned_projects.some(p => p.id === project.id)) ||
+                  currentUser.role === 'admin';
+                if (hasAccess) {
+                  setSelectedProject(project);
+                } else {
+                  localStorage.removeItem('selectedProject');
+                }
+              } catch (error) {
+                console.error('Failed to parse stored project:', error);
+                localStorage.removeItem('selectedProject');
+              }
+            }
           }
         } catch (error) {
           console.error('Token verification failed:', error);
@@ -43,26 +72,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
     initializeAuth();
   }, []);
-
-  useEffect(() => {
-    // Load selected project from localStorage
-    const storedProject = localStorage.getItem('selectedProject');
-    if (storedProject && user) {
-      try {
-        const project = JSON.parse(storedProject);
-        // Verify user has access to this project
-        const hasAccess = user.assigned_projects.some(p => p.id === project.id) || user.role === 'admin';
-        if (hasAccess) {
-          setSelectedProject(project);
-        } else {
-          localStorage.removeItem('selectedProject');
-        }
-      } catch (error) {
-        console.error('Failed to parse stored project:', error);
-        localStorage.removeItem('selectedProject');
-      }
-    }
-  }, [user]);
 
   const login = async (email: string, password: string): Promise<void> => {
     try {
