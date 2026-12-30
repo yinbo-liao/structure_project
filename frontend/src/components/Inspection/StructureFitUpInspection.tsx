@@ -1,10 +1,42 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Container, Typography, Box, Button, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Chip, IconButton, Alert, Grid, Dialog, DialogTitle, DialogContent, DialogActions, TextField, MenuItem, FormControl, InputLabel, Select, Checkbox } from '@mui/material';
-import { Assignment, Refresh, Add, Edit, Delete, Info, Save, Cancel, Sync, Download } from '@mui/icons-material';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Container,
+  Typography,
+  Box,
+  Button,
+  Paper,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TablePagination,
+  Chip,
+  IconButton,
+  Alert,
+  Card,
+  CardContent,
+  Grid,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  TextField,
+  MenuItem,
+  FormControl,
+  InputLabel,
+  Select,
+  FormControlLabel,
+  Checkbox,
+  Tooltip
+} from '@mui/material';
+import { Assignment, Refresh, Add, Edit, Delete, Warning, Info, Save, Cancel, Sync, Download } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 import { FitUpInspection as FitUpInspectionType, MaterialRegister as MaterialRegisterType, MasterJointList as MasterJointListType } from '../../types';
 import { ErrorState, LoadingState } from '../Common/AsyncState';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { downloadCsv } from '../../utils/csv';
 
 type NewFitUpInspection = Omit<FitUpInspectionType, 'id' | 'project_id' | 'created_at' | 'updated_at'> & {
@@ -12,7 +44,7 @@ type NewFitUpInspection = Omit<FitUpInspectionType, 'id' | 'project_id' | 'creat
 };
 
 const StructureFitUpInspection: React.FC = () => {
-  const { selectedProject, canEdit, canDelete } = useAuth();
+  const { selectedProject, user, canEdit, canDelete, isAdmin } = useAuth();
   const [records, setRecords] = useState<FitUpInspectionType[]>([]);
   const [finalFitupIds, setFinalFitupIds] = useState<Set<number>>(new Set());
   const [materials, setMaterials] = useState<MaterialRegisterType[]>([]);
@@ -66,19 +98,33 @@ const StructureFitUpInspection: React.FC = () => {
   const [filterOptions, setFilterOptions] = useState<{ fit_up_result: string[] }>({
     fit_up_result: []
   });
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(50);
+  const [totalCount, setTotalCount] = useState(0);
+  const debouncedSearch = useDebouncedValue(search, 300);
 
-  const fetchFitUpRecords = useCallback(async () => {
+  const fetchFitUpRecords = async () => {
     if (!selectedProject) return;
     
     setLoading(true);
     setError(null);
     setSuccessMessage(null);
     try {
-      const [data, finals] = await Promise.all([
-        ApiService.getStructureFitUpInspections(selectedProject!.id),
-        ApiService.getStructureFinalInspections(selectedProject!.id).catch(() => []),
+      const pageOptions: Record<string, any> = {
+        skip: page * rowsPerPage,
+        limit: rowsPerPage,
+      };
+      if (debouncedSearch.draw_no.trim()) pageOptions.draw_no = debouncedSearch.draw_no.trim();
+      if (debouncedSearch.joint_no.trim()) pageOptions.joint_no = debouncedSearch.joint_no.trim();
+      if (debouncedSearch.piece_mark.trim()) pageOptions.piece_mark = debouncedSearch.piece_mark.trim();
+      if (debouncedSearch.fit_up_report_no.trim()) pageOptions.fit_up_report_no = debouncedSearch.fit_up_report_no.trim();
+      if (debouncedSearch.fit_up_result) pageOptions.fit_up_result = debouncedSearch.fit_up_result;
+      const [pageData, finals] = await Promise.all([
+        ApiService.getStructureFitUpInspectionsPage(selectedProject!.id, pageOptions),
+        ApiService.getStructureFinalInspections(selectedProject!.id, { limit: 5000 }).catch(() => []),
       ]);
-      setRecords(data);
+      setRecords(pageData.data);
+      setTotalCount(pageData.total);
       // Joints that already have a final inspection are highlighted in the table.
       const finalsSet = new Set<number>();
       (finals || []).forEach((finalRecord: any) => {
@@ -99,7 +145,7 @@ const StructureFitUpInspection: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedProject]);
+  };
 
   const handleSyncMaterials = async () => {
     if (!selectedProject) return;
@@ -198,7 +244,6 @@ const StructureFitUpInspection: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchFitUpRecords();
     const loadMaterials = async () => {
       if (!selectedProject) return;
       try {
@@ -218,7 +263,32 @@ const StructureFitUpInspection: React.FC = () => {
       } catch {}
     };
     loadMasterJoints();
-  }, [selectedProject, fetchFitUpRecords]);
+  }, [selectedProject]);
+
+  useEffect(() => {
+    setPage(0);
+  }, [
+    selectedProject?.id,
+    debouncedSearch.draw_no,
+    debouncedSearch.joint_no,
+    debouncedSearch.piece_mark,
+    debouncedSearch.fit_up_report_no,
+    debouncedSearch.fit_up_result,
+  ]);
+
+  useEffect(() => {
+    if (selectedProject) fetchFitUpRecords();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    selectedProject?.id,
+    page,
+    rowsPerPage,
+    debouncedSearch.draw_no,
+    debouncedSearch.joint_no,
+    debouncedSearch.piece_mark,
+    debouncedSearch.fit_up_report_no,
+    debouncedSearch.fit_up_result,
+  ]);
 
   const handleAddClick = () => {
     fetchAvailableMasterJoints();
@@ -333,6 +403,33 @@ const StructureFitUpInspection: React.FC = () => {
     });
     setEditDialogOpen(true);
   };
+
+  const applyMaterial = (which: 1 | 2, piece: string) => {
+    const m = materials.find(x => (x.piece_mark_no || '').trim() === piece.trim());
+    if (!m) return;
+    if (which === 1) {
+      setFormData({
+        ...formData,
+        part1_piece_mark_no: piece,
+        part1_material_type: m.material_type || '',
+        part1_grade: m.grade || '',
+        part1_thickness: m.thickness || '',
+        part1_heat_no: m.heat_no || ''
+      });
+    } else {
+      setFormData({
+        ...formData,
+        part2_piece_mark_no: piece,
+        part2_material_type: m.material_type || '',
+        part2_grade: m.grade || '',
+        part2_thickness: m.thickness || '',
+        part2_heat_no: m.heat_no || ''
+      });
+    }
+  };
+
+  const keyFor = (obj: { system_no?: string; line_no?: string; spool_no?: string; joint_no?: string }) =>
+    `${(obj.system_no||'').trim()}-${(obj.line_no||'').trim()}-${(obj.spool_no||'').trim()}-${(obj.joint_no||'').trim()}`;
 
   // Structure-specific joint display function: draw_no + joint_no
   const getStructureJointDisplayText = (joint: MasterJointListType) => {
@@ -664,27 +761,9 @@ const StructureFitUpInspection: React.FC = () => {
     downloadCsv(`structure_fitup_records_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
   };
 
-  const filteredRecords = records.filter(r => {
-    const drawNo = (r.draw_no || '').trim().toLowerCase();
-    const jointNo = (r.joint_no || '').trim().toLowerCase();
-    const pieceMark = `${r.part1_piece_mark_no || ''} ${r.part2_piece_mark_no || ''}`.trim().toLowerCase();
-    const reportNo = (r.fit_up_report_no || '').trim().toLowerCase();
-    const result = (r.fit_up_result || '').trim().toLowerCase();
-
-    const qDraw = search.draw_no.trim().toLowerCase();
-    const qJoint = search.joint_no.trim().toLowerCase();
-    const qPiece = search.piece_mark.trim().toLowerCase();
-    const qReport = search.fit_up_report_no.trim().toLowerCase();
-    const qResult = search.fit_up_result.trim().toLowerCase();
-
-    return (
-      (!qDraw || drawNo.includes(qDraw)) &&
-      (!qJoint || jointNo.includes(qJoint)) &&
-      (!qPiece || pieceMark.includes(qPiece)) &&
-      (!qReport || reportNo.includes(qReport)) &&
-      (!qResult || result === qResult)
-    );
-  });
+  // Filtering and pagination are performed by the server; `records` is the
+  // current page. Keep the alias for the existing table/export code.
+  const filteredRecords = records;
 
   if (!selectedProject) {
     return (
@@ -1121,6 +1200,21 @@ const StructureFitUpInspection: React.FC = () => {
             </TableBody>
           </Table>
         </TableContainer>
+      )}
+      {!loading && (
+        <TablePagination
+          component="div"
+          count={totalCount}
+          page={page}
+          rowsPerPage={rowsPerPage}
+          onPageChange={(_, newPage) => setPage(newPage)}
+          onRowsPerPageChange={(event) => {
+            setRowsPerPage(parseInt(event.target.value, 10));
+            setPage(0);
+          }}
+          rowsPerPageOptions={[25, 50, 100, 200]}
+          aria-label="Fit-up inspection pagination"
+        />
       )}
 
       {/* Add Fit-up Dialog */}

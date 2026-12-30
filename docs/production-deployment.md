@@ -32,6 +32,12 @@
   - `ALLOW_ORIGINS`: `https://app.sampleproject.site`
   - `TEST_LOGIN_BYPASS`: `false`
   - `USE_SQLITE`: `false`
+  - `SESSION_COOKIE_SECURE`: `true` (default in production; HttpOnly session cookie)
+  - `SESSION_COOKIE_SAMESITE`: `lax` (`strict` optional; CSRF double-submit is always required for cookie mutations)
+  - `TRUSTED_PROXIES`: nginx IP/CIDR only (e.g. the Docker network subnet), never `*`; used to resolve client IPs for rate limits
+  - `REDIS_URL`: Redis service URL for shared cache/rate limits/quotas (graceful in-memory fallback if unavailable)
+  - `AI_USER_DAILY_QUOTA` / `AI_PROJECT_DAILY_QUOTA`: per-user/per-project daily AI quotas (defaults 200/1000)
+  - `AUDIT_RETENTION_DAYS`: audit-log retention window (default 365; prune with `backend/scripts/audit_logs_admin.py`)
 - Database
   - `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`
 - Certbot
@@ -71,6 +77,17 @@
   - Frontend serving for `app.sampleproject.site`
   - API proxy for `api.sampleproject.site` to `http://api:8000`
   - TLS cert paths under `/etc/letsencrypt/live/<domain>/`
+- Proxy headers: nginx sets `Host`, `X-Real-IP`, `X-Forwarded-For`, and
+  `X-Forwarded-Proto`. Run Uvicorn with `--proxy-headers` and set
+  `--forwarded-allow-ips` (and `TRUSTED_PROXIES`) to the nginx IP/CIDR only.
+  The app ignores client-supplied `X-Forwarded-For` unless the direct peer is a
+  trusted proxy. This is required for per-IP login/verify rate limiting and for
+  sharing sliding-window limits/quotas across workers when `REDIS_URL` is set.
+- Browser auth: login/refresh set the HttpOnly `mpdms_session` cookie plus the
+  readable `mpdms_csrf` cookie. The frontend sends `X-CSRF-Token` automatically
+  on POST/PUT/PATCH/DELETE and must be served on the same site as the API (or
+  configure `SESSION_COOKIE_SAMESITE` appropriately) with `ALLOW_ORIGINS`
+  matching the frontend origin and CORS credentials enabled.
 
 ## Security
 - Enforce HTTPS and HSTS; limit CORS to `https://app.sampleproject.site`.

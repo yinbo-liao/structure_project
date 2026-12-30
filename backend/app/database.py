@@ -1,6 +1,6 @@
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool, QueuePool, StaticPool
+from sqlalchemy.pool import QueuePool, StaticPool
 import os
 import logging
 # Use the main models file
@@ -13,6 +13,22 @@ database_url = os.getenv(
     "DATABASE_URL",
     "postgresql://postgres:postgres@localhost:5432/project_management"
 )
+
+
+def normalize_database_url(url: str) -> str:
+    """Bind bare PostgreSQL URLs to psycopg2 (the driver in requirements.txt).
+
+    SQLAlchemy 2.1 maps ``postgresql://`` to psycopg v3 by default; this project
+    installs psycopg2-binary, so keep both deployment URLs and tests working.
+    """
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url[len("postgresql://"):]
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg2://" + url[len("postgres://"):]
+    return url
+
+
+database_url = normalize_database_url(database_url)
 
 # Check environment for database selection
 _db_type = os.getenv("DB_TYPE", "sqlite").lower()
@@ -30,34 +46,30 @@ else:
 
 # Create engine with proper connection pooling based on database type
 if "sqlite" in DATABASE_URL:
-    # StaticPool shares ONE connection between every request thread. Requests
-    # run in FastAPI's threadpool, so concurrent browser calls interleaved on
-    # that connection and produced "sqlite3.InterfaceError: bad parameter or
-    # other API misuse", IndexError while reading rows, and spurious 404/500s.
-    # A file database therefore gets NullPool (one connection per session);
-    # only :memory: databases still need StaticPool.
-    _sqlite_in_memory = ":memory:" in DATABASE_URL
-    engine = create_engine(
-        DATABASE_URL,
-        connect_args={"check_same_thread": False, "timeout": 30},  # Needed for SQLite
-        poolclass=StaticPool if _sqlite_in_memory else NullPool,
-        echo=os.getenv("SQL_ECHO", "false").lower() == "true"
-    )
-
-    @event.listens_for(engine, "connect")
-    def _set_sqlite_pragmas(dbapi_connection, connection_record):
-        cursor = dbapi_connection.cursor()
-        try:
-            # Wait for concurrent writers instead of failing immediately.
-            cursor.execute("PRAGMA busy_timeout=30000")
-            if not _sqlite_in_memory:
-                # WAL lets readers run while a write is in progress.
-                cursor.execute("PRAGMA journal_mode=WAL")
-                cursor.execute("PRAGMA synchronous=NORMAL")
-        except Exception as e:
-            logger.warning(f"Could not set SQLite pragmas: {e}")
-        finally:
-            cursor.close()
+    sqlite_echo = os.getenv("SQL_ECHO", "false").lower() == "true"
+    sqlite_connect_args = {"check_same_thread": False, "timeout": 30}
+    if ":memory:" in DATABASE_URL:
+        # In-memory SQLite must share its one connection across threads.
+        engine = create_engine(
+            DATABASE_URL,
+            connect_args=sqlite_connect_args,
+            poolclass=StaticPool,
+            echo=sqlite_echo,
+        )
+    else:
+        # File-backed SQLite gets a real pool: sharing a StaticPool connection
+        # across concurrent request threads causes "bad parameter or other API
+        # misuse" under parallel API calls (e.g. a browser screen loading
+        # several endpoints at once).
+        engine = create_engine(
+            DATABASE_URL,
+            connect_args=sqlite_connect_args,
+            poolclass=QueuePool,
+            pool_size=int(os.getenv("SQLITE_POOL_SIZE", "5")),
+            max_overflow=int(os.getenv("SQLITE_MAX_OVERFLOW", "10")),
+            pool_timeout=30,
+            echo=sqlite_echo,
+        )
 else:
     # PostgreSQL connection pooling configuration
     pool_size = int(os.getenv("DB_POOL_SIZE", "20"))
@@ -134,14 +146,11 @@ def get_database_stats():
     pool = engine.pool
     required = ("checkedout", "checkedin", "size")
     if all(callable(getattr(pool, attr, None)) for attr in required):
-        try:
-            overflow = getattr(pool, "overflow", None)
-            return {
-                'checked_out': pool.checkedout(),
-                'checked_in': pool.checkedin(),
-                'overflow': overflow() if callable(overflow) else 0,
-                'size': pool.size(),
-            }
-        except Exception:
-            pass
+        overflow = getattr(pool, "overflow", None)
+        return {
+            'checked_out': pool.checkedout(),
+            'checked_in': pool.checkedin(),
+            'overflow': overflow() if callable(overflow) else 0,
+            'size': pool.size(),
+        }
     return {'status': 'pool_stats_not_available', 'pool': type(pool).__name__}

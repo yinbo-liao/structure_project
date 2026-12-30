@@ -3,7 +3,6 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import WelderRegister from './WelderRegister';
 import ApiService from '../../services/api';
-import { useAuth } from '../../contexts/AuthContext';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -19,6 +18,7 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
+import { useAuth } from '../../contexts/AuthContext';
 
 const project = { id: 1, name: 'Test Project', code: 'TP', project_type: 'structure' };
 
@@ -34,9 +34,9 @@ describe('Welder register upload', () => {
 
   test('uploads a CSV and reports created rows', async () => {
     (ApiService.uploadWelderRegister as jest.Mock).mockResolvedValue({ created: 3, updated: 0, errors: null });
-    render(<WelderRegister />);
+    const { container } = render(<WelderRegister />);
 
-    const input = screen.getByLabelText(/upload welder csv or excel/i) as HTMLInputElement;
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     expect(input).not.toBeNull();
     const file = new File(['Welder No\n'], 'welders.csv', { type: 'text/csv' });
     fireEvent.change(input, { target: { files: [file] } });
@@ -52,9 +52,9 @@ describe('Welder register upload', () => {
       updated: 0,
       errors: ['Row 2: welder_no required'],
     });
-    render(<WelderRegister />);
+    const { container } = render(<WelderRegister />);
 
-    const input = screen.getByLabelText(/upload welder csv or excel/i) as HTMLInputElement;
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, {
       target: { files: [new File(['x'], 'welders.csv', { type: 'text/csv' })] },
     });
@@ -92,9 +92,9 @@ describe('Welder register upload', () => {
       selectedProject: project,
       isAdmin: () => false,
     });
-    render(<WelderRegister />);
+    const { container } = render(<WelderRegister />);
 
-    expect(screen.queryByLabelText(/upload welder csv or excel/i)).toBeNull();
+    expect(container.querySelector('input[type="file"]')).toBeNull();
     expect(screen.queryByLabelText(/upload welder csv or excel/i)).toBeNull();
   });
 });

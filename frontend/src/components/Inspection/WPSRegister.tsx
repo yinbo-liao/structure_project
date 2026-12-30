@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Container, Typography, Box, Paper, Grid, TextField, Button, 
   FormControl, InputLabel, Select, MenuItem, Chip, 
@@ -9,6 +9,7 @@ import {
 import { Upload } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import { ErrorState, LoadingState } from '../Common/AsyncState';
+import ServerPager from '../Common/ServerPager';
 import { useAsyncData } from '../../hooks/useAsyncData';
 import ApiService from '../../services/api';
 
@@ -46,6 +47,8 @@ const WPSRegister: React.FC = () => {
     status: 'active' 
   });
   const [tabValue, setTabValue] = useState(0);
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(50);
   const [editOpen, setEditOpen] = useState(false);
   const [editItem, setEditItem] = useState<any>(null);
   const [editForm, setEditForm] = useState<any>({});
@@ -59,6 +62,12 @@ const WPSRegister: React.FC = () => {
 
   const processOptions = ['GTAW', 'FCAW', 'SAW', 'SMAW', 'FCAW-Oribit.'];
 
+  const jobTradeFilter = tabValue === 1 ? 'structure' : tabValue === 2 ? 'pipe' : undefined;
+
+  useEffect(() => {
+    setPage(0);
+  }, [selectedProject?.id, tabValue]);
+
   const {
     data: wpsRows,
     loading,
@@ -67,12 +76,17 @@ const WPSRegister: React.FC = () => {
   } = useAsyncData<any[]>(
     () =>
       selectedProject
-        ? ApiService.getWPSRegister(selectedProject.id)
+        ? ApiService.getWPSRegister(selectedProject.id, {
+            skip: page * rowsPerPage,
+            limit: rowsPerPage,
+            ...(jobTradeFilter ? { job_trade: jobTradeFilter } : {}),
+          })
         : Promise.resolve([]),
-    [selectedProject?.id],
+    [selectedProject?.id, page, rowsPerPage, tabValue],
     { enabled: Boolean(selectedProject), initialData: [] }
   );
   const items = wpsRows ?? [];
+  const hasNextPage = items.length === rowsPerPage;
 
   const getErrorMessage = (error: any, fallback: string) => {
     const detail = error?.response?.data?.detail;
@@ -160,16 +174,13 @@ const WPSRegister: React.FC = () => {
     }
   };
 
-  const structureWPS = items.filter(item => item.job_trade === 'structure');
-  const pipeWPS = items.filter(item => item.job_trade === 'pipe');
-
   return (
     <Container maxWidth="xl" sx={{ mt: 4 }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, mb: 3 }}>
         <Typography variant="h4">{isStructureProject ? 'Structure WPS Register' : 'Pipe WPS Register'}</Typography>
         <Stack direction="row" spacing={2} alignItems="center">
           <Typography variant="subtitle1" color="text.secondary">
-            Total: {items.length} WPS
+            Page {page + 1}: {items.length} WPS
           </Typography>
           {isAdmin() && (
             <Button
@@ -177,11 +188,11 @@ const WPSRegister: React.FC = () => {
               startIcon={<Upload />}
               component="label"
               disabled={uploading || !selectedProject}
+              aria-label="Upload WPS CSV or Excel"
             >
               {uploading ? 'Uploading…' : 'Upload CSV/XLSX'}
               <input
                 hidden
-                aria-label="Upload WPS CSV or Excel"
                 type="file"
                 accept=".csv,.xlsx,.xls"
                 onChange={async (e) => {
@@ -328,9 +339,9 @@ const WPSRegister: React.FC = () => {
       <Paper sx={{ width: '100%', overflow: 'hidden' }}>
         <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
           <Tabs value={tabValue} onChange={(e, newValue) => setTabValue(newValue)}>
-            <Tab label={`All WPS (${items.length})`} />
-            <Tab label={`Structure (${structureWPS.length})`} />
-            <Tab label={`Pipe (${pipeWPS.length})`} />
+            <Tab label="All WPS" />
+            <Tab label="Structure" />
+            <Tab label="Pipe" />
           </Tabs>
         </Box>
 
@@ -413,7 +424,7 @@ const WPSRegister: React.FC = () => {
         </TabPanel>
 
         <TabPanel value={tabValue} index={1}>
-          {structureWPS.length === 0 ? (
+          {items.length === 0 ? (
             <Box sx={{ textAlign: 'center', py: 4 }}>
               <Typography variant="h6" color="text.secondary">
                 No Structure WPS records found
@@ -434,7 +445,7 @@ const WPSRegister: React.FC = () => {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {structureWPS.map((item) => (
+                  {items.map((item) => (
                     <TableRow key={item.id} hover>
                       <TableCell sx={{ padding: '12px 8px' }}>
                         <Typography variant="body2" fontWeight="bold">
@@ -479,7 +490,7 @@ const WPSRegister: React.FC = () => {
         </TabPanel>
 
         <TabPanel value={tabValue} index={2}>
-          {pipeWPS.length === 0 ? (
+          {items.length === 0 ? (
             <Box sx={{ textAlign: 'center', py: 4 }}>
               <Typography variant="h6" color="text.secondary">
                 No Pipe WPS records found
@@ -500,7 +511,7 @@ const WPSRegister: React.FC = () => {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {pipeWPS.map((item) => (
+                  {items.map((item) => (
                     <TableRow key={item.id} hover>
                       <TableCell sx={{ padding: '12px 8px' }}>
                         <Typography variant="body2" fontWeight="bold">
@@ -550,6 +561,17 @@ const WPSRegister: React.FC = () => {
             </TableContainer>
           )}
         </TabPanel>
+
+        <ServerPager
+          page={page}
+          rowsPerPage={rowsPerPage}
+          hasNext={hasNextPage}
+          onPageChange={setPage}
+          onRowsPerPageChange={(nextRowsPerPage) => {
+            setRowsPerPage(nextRowsPerPage);
+            setPage(0);
+          }}
+        />
       </Paper>
 
       {/* Edit Dialog */}

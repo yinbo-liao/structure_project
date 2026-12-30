@@ -56,7 +56,7 @@ def _run_fake(cases_path: Path, sqlite_path: Path | None) -> int:
         db.close()
     print(f"Mode: fake (sqlite {path})")
     print(format_report(report))
-    return 1 if report["failed"] else 0
+    return 1 if report["failed"] or report.get("threshold_failures") else 0
 
 
 def _run_live(cases_path: Path, project_id: int) -> int:
@@ -82,7 +82,7 @@ def _run_live(cases_path: Path, project_id: int) -> int:
         db.close()
     print(f"Mode: live (project {project_id})")
     print(format_report(report))
-    return 1 if report["failed"] else 0
+    return 1 if report["failed"] or report.get("threshold_failures") else 0
 
 
 def main() -> int:

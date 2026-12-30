@@ -1,16 +1,61 @@
 import axios from 'axios';
-import { User, Project, ProjectSummary, FitUpInspection, FinalInspection, MaterialRegister, NDTRequest, AISummaryResponse, AIStrategyCapability, AIImplementationStrategyRequest, AIImplementationStrategyResponse, LoginRequest, PasswordChange, MasterJointList, NDTTest, NDTRequirement, NDTStatusRecord, WeeklyNDTSummary, AIAssistantResponse, AIQualityScan, AIConversationDetail, AIConversationSummary } from '../types';
+import {
+  User,
+  Project,
+  ProjectSummary,
+  FitUpInspection,
+  FinalInspection,
+  MaterialRegister,
+  NDTRequest,
+  MaterialInspection,
+  AISummaryResponse,
+  AIStrategyCapability,
+  AIImplementationStrategyRequest,
+  AIImplementationStrategyResponse,
+  LoginRequest,
+  PasswordChange,
+  MasterJointList,
+  NDTJointStatus,
+  NDTTest,
+  NDTRequirement,
+  NDTStatusRecord,
+  WeeklyNDTSummary,
+  AIAssistantResponse,
+  AIQualityScan,
+  AIConversationDetail,
+  AIConversationSummary
+} from '../types';
 
-// Configure axios defaults
+// Configure axios defaults. Browser sessions use the HttpOnly session cookie
+// set by /api/v1/login; credentials must be sent on every cross-origin request.
 axios.defaults.baseURL = process.env.REACT_APP_API_URL || '/api/v1';
 axios.defaults.headers.common['Content-Type'] = 'application/json';
+axios.defaults.withCredentials = true;
 
-// Request interceptor to add auth token
+const MUTATING_METHODS = new Set(['post', 'put', 'patch', 'delete']);
+
+function readCookie(name: string): string | null {
+  const prefix = `${name}=`;
+  const match = document.cookie.split('; ').find((part) => part.startsWith(prefix));
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match.slice(prefix.length));
+  } catch {
+    return match.slice(prefix.length);
+  }
+}
+
+// Request interceptor for double-submit CSRF on cookie-authenticated mutations.
+// The session JWT stays in the HttpOnly cookie and is never read by JavaScript.
 axios.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+    const method = (config.method || 'get').toLowerCase();
+    if (MUTATING_METHODS.has(method)) {
+      const csrfToken = readCookie('mpdms_csrf');
+      if (csrfToken) {
+        config.headers = config.headers || {};
+        config.headers['X-CSRF-Token'] = csrfToken;
+      }
     }
     return config;
   },
@@ -27,7 +72,6 @@ axios.interceptors.response.use(
       return Promise.reject(error);
     }
     if (error.response?.status === 401) {
-      localStorage.removeItem('token');
       if (window.location.pathname !== '/login') {
         window.location.href = '/login';
       }
@@ -37,6 +81,21 @@ axios.interceptors.response.use(
 );
 
 export class ApiService {
+  /** List helper exposing additive ``X-Total-Count`` pagination metadata. */
+  static async getPaginated<T>(
+    url: string,
+    params: Record<string, any>
+  ): Promise<{ data: T; total: number }> {
+    const response = await axios.get(url, { params });
+    const headerTotal = Number(response.headers?.['x-total-count']);
+    const total = Number.isFinite(headerTotal)
+      ? headerTotal
+      : Array.isArray(response.data)
+        ? response.data.length
+        : 0;
+    return { data: response.data as T, total };
+  }
+
   // =========================================================================
   // Authentication (cross-project — no project_id needed)
   // =========================================================================
@@ -189,7 +248,14 @@ export class ApiService {
   // =========================================================================
   static async getMaterialRegister(
     projectId: number,
-    options?: { skip?: number; limit?: number }
+    options?: {
+      skip?: number;
+      limit?: number;
+      piece_mark_no?: string;
+      material_type?: string;
+      heat_no?: string;
+      inspection_status?: string;
+    }
   ): Promise<MaterialRegister[]> {
     const response = await axios.get('/structure/material-register', {
       params: { project_id: projectId, ...(options || {}) },
@@ -226,10 +292,23 @@ export class ApiService {
   }
 
   // =========================================================================
+  // Material Inspection (legacy)
+  // =========================================================================
+  static async getMaterialInspections(projectId: number): Promise<MaterialInspection[]> {
+    const response = await axios.get('/material-inspection', { params: { project_id: projectId } });
+    return response.data;
+  }
+
+  static async createMaterialInspection(projectId: number, inspectionData: Omit<MaterialInspection, 'id' | 'created_at'>): Promise<MaterialInspection> {
+    const response = await axios.post('/material-inspection', { ...inspectionData, project_id: projectId });
+    return response.data;
+  }
+
+  // =========================================================================
   // Fit-up Inspection
   // =========================================================================
-  static async getFitUpInspections(projectId: number): Promise<FitUpInspection[]> {
-    const response = await axios.get('/structure/fitup-inspection', { params: { project_id: projectId } });
+  static async getFitUpInspections(projectId: number, options: Record<string, any> = {}): Promise<FitUpInspection[]> {
+    const response = await axios.get('/structure/fitup-inspection', { params: { project_id: projectId, ...options } });
     return response.data;
   }
 
@@ -277,8 +356,8 @@ export class ApiService {
   // =========================================================================
   // Final Inspection
   // =========================================================================
-  static async getFinalInspections(projectId: number): Promise<FinalInspection[]> {
-    const response = await axios.get('/structure/final-inspection', { params: { project_id: projectId } });
+  static async getFinalInspections(projectId: number, options: Record<string, any> = {}): Promise<FinalInspection[]> {
+    const response = await axios.get('/structure/final-inspection', { params: { project_id: projectId, ...options } });
     return response.data;
   }
 
@@ -334,8 +413,8 @@ export class ApiService {
   // =========================================================================
   // NDT Requests
   // =========================================================================
-  static async getNDTRequests(projectId: number, status?: string): Promise<NDTRequest[]> {
-    const params = { project_id: projectId, ...(status && { status }) };
+  static async getNDTRequests(projectId: number, status?: string, options: Record<string, any> = {}): Promise<NDTRequest[]> {
+    const params = { project_id: projectId, ...(status && { status }), ...options };
     const response = await axios.get('/structure/ndt-requests', { params });
     return response.data;
   }
@@ -389,8 +468,8 @@ export class ApiService {
     return response.data;
   }
 
-  static async getNDTStatusRecords(projectId: number): Promise<NDTStatusRecord[]> {
-    const response = await axios.get('/structure/ndt-status-records', { params: { project_id: projectId } });
+  static async getNDTStatusRecords(projectId: number, options: Record<string, any> = {}): Promise<NDTStatusRecord[]> {
+    const response = await axios.get('/structure/ndt-status-records', { params: { project_id: projectId, ...options } });
     return response.data;
   }
 
@@ -438,8 +517,13 @@ export class ApiService {
   // =========================================================================
   // WPS Register
   // =========================================================================
-  static async getWPSRegister(projectId: number): Promise<any[]> {
-    const response = await axios.get('/wps-register', { params: { project_id: projectId } });
+  static async getWPSRegister(
+    projectId: number,
+    options?: { skip?: number; limit?: number; job_trade?: string }
+  ): Promise<any[]> {
+    const response = await axios.get('/wps-register', {
+      params: { project_id: projectId, ...(options || {}) },
+    });
     return response.data;
   }
 
@@ -469,8 +553,13 @@ export class ApiService {
   // =========================================================================
   // Welder Register
   // =========================================================================
-  static async getWelderRegister(projectId: number): Promise<any[]> {
-    const response = await axios.get('/welder-register', { params: { project_id: projectId } });
+  static async getWelderRegister(
+    projectId: number,
+    options?: { skip?: number; limit?: number; qualification?: string; status?: string }
+  ): Promise<any[]> {
+    const response = await axios.get('/welder-register', {
+      params: { project_id: projectId, ...(options || {}) },
+    });
     return response.data;
   }
 
@@ -662,13 +751,35 @@ export class ApiService {
   // =========================================================================
 
   // Master Joint List
-  static async getStructureMasterJointList(projectId: number, structureCategory?: string, pageNo?: string, excludeWithFitup?: boolean, blockNo?: string, jointNo?: string): Promise<any[]> {
+  static async getStructureMasterJointList(
+    projectId: number,
+    structureCategory?: string,
+    pageNo?: string,
+    excludeWithFitup?: boolean,
+    blockNo?: string,
+    jointNo?: string,
+    options?: {
+      skip?: number;
+      limit?: number;
+      block_no_contains?: string;
+      draw_no_contains?: string;
+      joint_no_contains?: string;
+      inspection_category_contains?: string;
+      fit_up_report_no_contains?: string;
+      final_report_no_contains?: string;
+    }
+  ): Promise<any[]> {
     const params: any = { project_id: projectId };
     if (structureCategory) params.structure_category = structureCategory;
     if (pageNo) params.page_no = pageNo;
     if (excludeWithFitup) params.exclude_with_fitup = excludeWithFitup;
     if (blockNo) params.block_no = blockNo;
     if (jointNo) params.joint_no = jointNo;
+    if (options && Object.keys(options).length) {
+      for (const [key, value] of Object.entries(options)) {
+        if (value !== undefined && value !== null && value !== '') params[key] = value;
+      }
+    }
     const response = await axios.get('/structure/master-joint-list', { params });
     return response.data;
   }
@@ -694,8 +805,11 @@ export class ApiService {
   }
 
   // Fit-up Inspection
-  static async getStructureFitUpInspections(projectId: number): Promise<any[]> {
-    return ApiService.getFitUpInspections(projectId);
+  static async getStructureFitUpInspections(projectId: number, options: Record<string, any> = {}): Promise<any[]> {
+    return ApiService.getFitUpInspections(projectId, options);
+  }
+  static async getStructureFitUpInspectionsPage(projectId: number, options: Record<string, any> = {}): Promise<{ data: any[]; total: number }> {
+    return ApiService.getPaginated('/structure/fitup-inspection', { project_id: projectId, ...options });
   }
   static async getStructureFitUpFilters(projectId: number): Promise<any> {
     return ApiService.getFitUpFilters(projectId);
@@ -720,8 +834,11 @@ export class ApiService {
   }
 
   // Final Inspection
-  static async getStructureFinalInspections(projectId: number): Promise<any[]> {
-    return ApiService.getFinalInspections(projectId);
+  static async getStructureFinalInspections(projectId: number, options: Record<string, any> = {}): Promise<any[]> {
+    return ApiService.getFinalInspections(projectId, options);
+  }
+  static async getStructureFinalInspectionsPage(projectId: number, options: Record<string, any> = {}): Promise<{ data: any[]; total: number }> {
+    return ApiService.getPaginated('/structure/final-inspection', { project_id: projectId, ...options });
   }
   static async getStructureFinalFilters(projectId: number): Promise<any> {
     return ApiService.getFinalFilters(projectId);

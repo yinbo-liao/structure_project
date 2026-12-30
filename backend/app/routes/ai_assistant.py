@@ -2,11 +2,12 @@
 import os
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.auth import ensure_project_access, get_current_user
 from app.database import get_db
+from app.idempotency import execute_idempotent
 from app.models import Project as ProjectModel, User as UserModel
 from app.rate_limit import enforce_rate_limit, limit_from_env
 from app.schemas import (
@@ -16,6 +17,7 @@ from app.schemas import (
     AIConversationListResponse,
 )
 from app.services.ai_memory_service import AIMemoryService
+from app.services.ai_quota import enforce_ai_quotas
 from app.services.assistant_service import AssistantService
 from app.services.data_quality_service import scan_project_cached
 
@@ -24,13 +26,14 @@ router = APIRouter()
 _VALID_SEVERITIES = {"high", "medium", "low"}
 
 
-def _enforce_ai_rate_limit(user: UserModel) -> None:
-    """Per-user limit for assistant calls (retrieval + optional LLM)."""
+def _enforce_ai_rate_limit(user: UserModel, project_id: Optional[int] = None) -> None:
+    """Per-user/project rate limit and daily quota for assistant calls."""
     enforce_rate_limit(
         f"ai-assistant:{user.id}",
         limit_from_env("AI_ASSISTANT_RATE_LIMIT", 30),
         detail="AI assistant rate limit exceeded. Please try again later.",
     )
+    enforce_ai_quotas(user.id, project_id)
 
 
 def _require_project(db: Session, current_user: UserModel, project_id: int) -> ProjectModel:
@@ -56,8 +59,8 @@ def get_project_data_quality(
     Findings are advisory only; this endpoint never modifies QA data and does
     not require an LLM key.
     """
-    _enforce_ai_rate_limit(current_user)
     _require_project(db, current_user, project_id)
+    _enforce_ai_rate_limit(current_user, project_id)
     result = scan_project_cached(db, project_id)
 
     findings = result["findings"]
@@ -83,18 +86,35 @@ def assistant_chat(
     payload: AIAssistantRequest,
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
     """Ask the project QA assistant.
 
     Only retrieved snippets and bounded tool results leave the server. The
-    assistant is read-only: no QA record is ever modified.
+    assistant is read-only: no QA record is ever modified. Clients may send an
+    ``Idempotency-Key`` header to safely retry a request without creating a
+    duplicate conversation/message or a second LLM call.
     """
     if os.getenv("AI_ASSISTANT_ENABLED", "true").strip().lower() in {"0", "false", "no"}:
         raise HTTPException(status_code=503, detail="AI assistant is disabled")
-    _enforce_ai_rate_limit(current_user)
     _require_project(db, current_user, payload.project_id)
+    _enforce_ai_rate_limit(current_user, payload.project_id)
     service = AssistantService(db, current_user, payload.project_id)
-    return service.chat(payload.message, payload.conversation_id)
+
+    def run_chat():
+        return service.chat(payload.message, payload.conversation_id)
+
+    if idempotency_key:
+        return execute_idempotent(
+            db,
+            current_user.id,
+            idempotency_key,
+            "POST",
+            "/api/v1/ai/assistant/chat",
+            payload.model_dump(mode="json"),
+            run_chat,
+        )
+    return run_chat()
 
 
 @router.get("/ai/conversations", response_model=AIConversationListResponse)

@@ -29,6 +29,8 @@ downloads/
 eggs/
 .eggs/
 lib/
+!dsh-plugins/dsh-qa-engineering-suite/lib/
+!dsh-plugins/dsh-qa-engineering-suite/lib/**
 lib64/
 parts/
 sdist/
@@ -126,6 +128,11 @@ python-*.exe
 check_*.py
 !backend/scripts/checks/check_*.py
 !backend/scripts/migrations/migrate_*.py
+!dsh-plugins/qa-engineering-suite/scripts/check_stack.py
+!.dsh/skills/qa-engineering-suite/scripts/check_stack.py
+!dsh-plugins/dsh-qa-engineering-suite/skill/scripts/check_stack.py
+!dsh-plugins/dsh-qa-engineering-suite/templates/scripts/
+!dsh-plugins/dsh-qa-engineering-suite/templates/scripts/**
 
 # Testing files
 # The broad patterns below are for ad-hoc scratch tests. The committed suites
@@ -141,6 +148,13 @@ test_*.py
 *.test.tsx
 !backend/tests/
 !backend/tests/**
+!backend/scripts/load_test.py
+!dsh-plugins/qa-engineering-suite/tests/
+!dsh-plugins/qa-engineering-suite/tests/**
+!dsh-plugins/dsh-qa-engineering-suite/skill/tests/
+!dsh-plugins/dsh-qa-engineering-suite/skill/tests/**
+!.dsh/skills/qa-engineering-suite/tests/
+!.dsh/skills/qa-engineering-suite/tests/**
 !frontend/src/**/*.test.ts
 !frontend/src/**/*.test.tsx
 !frontend/e2e/**/*.spec.ts
@@ -250,3 +264,13 @@ temp/
 # Local development files
 .local-*
 .local.env
+
+# Local agent coordination, task inputs, and generated QA evidence
+.qa-evidence/
+artifacts/
+.teamrelay/
+task-inputs/
+user_input_files/
+.trae/
+.vercel/
+backend/e2e-data/

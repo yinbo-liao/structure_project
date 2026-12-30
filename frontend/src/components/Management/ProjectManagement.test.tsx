@@ -3,7 +3,6 @@ import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import ProjectManagement from './ProjectManagement';
 import ApiService from '../../services/api';
-import { useAuth } from '../../contexts/AuthContext';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -19,6 +18,7 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
+import { useAuth } from '../../contexts/AuthContext';
 
 const LOGO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
@@ -45,7 +45,7 @@ describe('Project management screen', () => {
   });
 
   test('shows builder logo, client logo and class columns', async () => {
-    render(<ProjectManagement />);
+    const { container } = render(<ProjectManagement />);
 
     expect(await screen.findByText('Apex Builders')).toBeInTheDocument();
     expect(screen.getByText('Northwind Energy')).toBeInTheDocument();
@@ -55,9 +55,9 @@ describe('Project management screen', () => {
     expect(screen.getByRole('columnheader', { name: 'Client' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Class' })).toBeInTheDocument();
 
-    const avatars = screen.getAllByAltText('');
-    expect(avatars).toHaveLength(2);
-    avatars.forEach(avatar => expect(avatar.getAttribute('src')).toMatch(/^data:image\//));
+    const avatars = container.querySelectorAll('img[src^="data:image/"]');
+    expect(avatars.length).toBe(2);
+    avatars.forEach(avatar => expect(avatar).toHaveAttribute('alt', ''));
   });
 
   test('falls back to a dash when a project has no profile values', async () => {

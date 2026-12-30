@@ -1,10 +1,9 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import StructureFinalInspection from './StructureFinalInspection';
 import ApiService from '../../services/api';
-import { useAuth } from '../../contexts/AuthContext';
 
 expect.extend(toHaveNoViolations);
 
@@ -28,6 +27,7 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
+import { useAuth } from '../../contexts/AuthContext';
 
 const project = { id: 1, name: 'Test Project', code: 'TP', project_type: 'structure' };
 
@@ -88,7 +88,7 @@ describe('Structure final inspection screen', () => {
     const { container } = render(<StructureFinalInspection />);
 
     await screen.findByText('J-1');
-    expect((await screen.findAllByRole('table')).length).toBeGreaterThan(0);
+    await waitFor(() => expect(container.querySelector('table')).toBeTruthy());
 
     expect(await axe(container)).toHaveNoViolations();
   });

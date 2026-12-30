@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Container,
   Paper,
@@ -23,6 +23,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import EditableTable, { Column } from '../Common/EditableTable';
 import { EmptyState, ErrorState, ReadOnlyBanner } from '../Common/AsyncState';
 import { useAsyncData } from '../../hooks/useAsyncData';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import ApiService from '../../services/api';
 import { MaterialRegister as MaterialRegisterType } from '../../types';
 
@@ -71,6 +72,15 @@ const MaterialRegister: React.FC = () => {
   const [searchMaterialType, setSearchMaterialType] = useState('');
   const [searchHeatNo, setSearchHeatNo] = useState('');
   const [searchStatus, setSearchStatus] = useState('');
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(50);
+
+  const debouncedFilters = useDebouncedValue({
+    piece_mark_no: searchPieceMarkNo.trim(),
+    material_type: searchMaterialType.trim(),
+    heat_no: searchHeatNo.trim(),
+    inspection_status: searchStatus,
+  }, 300);
 
   type NewMaterial = Omit<MaterialRegisterType, 'id' | 'project_id' | 'created_at'>;
   const [formData, setFormData] = useState<NewMaterial>({
@@ -87,6 +97,23 @@ const MaterialRegister: React.FC = () => {
     inspection_status: 'pending'
   });
 
+  const filterOptions = {
+    ...(debouncedFilters.piece_mark_no ? { piece_mark_no: debouncedFilters.piece_mark_no } : {}),
+    ...(debouncedFilters.material_type ? { material_type: debouncedFilters.material_type } : {}),
+    ...(debouncedFilters.heat_no ? { heat_no: debouncedFilters.heat_no } : {}),
+    ...(debouncedFilters.inspection_status ? { inspection_status: debouncedFilters.inspection_status } : {}),
+  };
+
+  useEffect(() => {
+    setPage(0);
+  }, [
+    selectedProject?.id,
+    debouncedFilters.piece_mark_no,
+    debouncedFilters.material_type,
+    debouncedFilters.heat_no,
+    debouncedFilters.inspection_status,
+  ]);
+
   const {
     data: materialRows,
     loading,
@@ -95,12 +122,25 @@ const MaterialRegister: React.FC = () => {
   } = useAsyncData<MaterialRegisterType[]>(
     () =>
       selectedProject
-        ? ApiService.getMaterialRegister(selectedProject.id)
+        ? ApiService.getMaterialRegister(selectedProject.id, {
+            skip: page * rowsPerPage,
+            limit: rowsPerPage,
+            ...filterOptions,
+          })
         : Promise.resolve([]),
-    [selectedProject?.id],
+    [
+      selectedProject?.id,
+      page,
+      rowsPerPage,
+      debouncedFilters.piece_mark_no,
+      debouncedFilters.material_type,
+      debouncedFilters.heat_no,
+      debouncedFilters.inspection_status,
+    ],
     { enabled: Boolean(selectedProject), initialData: [] }
   );
-  const materials = useMemo(() => materialRows ?? [], [materialRows]);
+  const materials = materialRows ?? [];
+  const hasNextPage = materials.length === rowsPerPage;
 
   // Download every material record for the project (the list endpoint caps at
   // 100 per call, so page through until a short page comes back).
@@ -114,9 +154,13 @@ const MaterialRegister: React.FC = () => {
       let skip = 0;
 
       while (true) {
-        const page = await ApiService.getMaterialRegister(selectedProject.id, { skip, limit: pageSize });
-        allRecords.push(...page);
-        if (page.length < pageSize) break;
+        const pageRows = await ApiService.getMaterialRegister(selectedProject.id, {
+          skip,
+          limit: pageSize,
+          ...filterOptions,
+        });
+        allRecords.push(...pageRows);
+        if (pageRows.length < pageSize) break;
         skip += pageSize;
       }
 
@@ -156,32 +200,8 @@ const MaterialRegister: React.FC = () => {
     }
   };
 
-  // Filter materials based on search criteria
-  const filteredMaterials = useMemo(() => {
-    return materials.filter(material => {
-      // Piece Mark No search
-      if (searchPieceMarkNo && !material.piece_mark_no?.toLowerCase().includes(searchPieceMarkNo.toLowerCase())) {
-        return false;
-      }
-      
-      // Material Type search
-      if (searchMaterialType && !material.material_type?.toLowerCase().includes(searchMaterialType.toLowerCase())) {
-        return false;
-      }
-      
-      // Heat No search
-      if (searchHeatNo && !material.heat_no?.toLowerCase().includes(searchHeatNo.toLowerCase())) {
-        return false;
-      }
-      
-      // Status search
-      if (searchStatus && material.inspection_status !== searchStatus) {
-        return false;
-      }
-      
-      return true;
-    });
-  }, [materials, searchPieceMarkNo, searchMaterialType, searchHeatNo, searchStatus]);
+  // Filtering/pagination are executed by the API; the current page already matches.
+  const filteredMaterials = materials;
 
   const clearSearch = () => {
     setSearchPieceMarkNo('');
@@ -473,16 +493,8 @@ const MaterialRegister: React.FC = () => {
           </Typography>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
             <Typography variant="body2" color="text.secondary">
-              Total: <Typography component="span" variant="body2" fontWeight="bold" color="primary.main">{filteredMaterials.length}</Typography> materials
+              Page {page + 1}: <Typography component="span" variant="body2" fontWeight="bold" color="primary.main">{filteredMaterials.length}</Typography> materials
             </Typography>
-            {filteredMaterials.length !== materials.length && (
-              <Chip 
-                label={`Filtered from ${materials.length}`} 
-                size="small" 
-                color="info" 
-                variant="outlined"
-              />
-            )}
             <Typography variant="caption" color="text.secondary">
               Scroll horizontally to view all columns →
             </Typography>
@@ -496,6 +508,17 @@ const MaterialRegister: React.FC = () => {
             onDelete={canDelete() ? handleDelete : undefined}
             loading={loading}
             maxHeight={600}
+            serverPagination={{
+              page,
+              rowsPerPage,
+              hasNext: hasNextPage,
+              onPageChange: setPage,
+              onRowsPerPageChange: (nextRowsPerPage) => {
+                setRowsPerPage(nextRowsPerPage);
+                setPage(0);
+              },
+              rowsPerPageOptions: [25, 50, 100, 200],
+            }}
           />
         </Box>
       </Paper>

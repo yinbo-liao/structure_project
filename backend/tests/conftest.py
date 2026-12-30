@@ -64,11 +64,14 @@ def db_session():
 
 
 @pytest.fixture(autouse=True)
-def reset_login_rate_limiter():
-    """Each test starts with clean rate-limit windows."""
+def reset_login_rate_limiter(client):
+    """Each test starts with clean rate-limit windows and no session cookies."""
+    client.cookies.clear()
     auth_routes._login_attempts.clear()
     rate_limiter.reset()
     yield
+    # Cookie sessions must not leak from one test/user into the next.
+    client.cookies.clear()
 
 
 @pytest.fixture(scope="session")

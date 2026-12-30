@@ -25,11 +25,15 @@ from app.services.rag_service import RagService, get_project_documents
 AI_MAX_TOOL_ROUNDS = max(0, int(os.getenv("AI_MAX_TOOL_ROUNDS", "3")))
 AI_MAX_TOKENS_PER_REQUEST = int(os.getenv("AI_MAX_TOKENS_PER_REQUEST", "8000"))
 AI_RAG_TOP_K = int(os.getenv("AI_RAG_TOP_K", "8"))
+# Tool results sent back to the model are capped (documented in docs/environments.md).
+AI_MAX_TOOL_RESULT_CHARS = max(100, int(os.getenv("AI_MAX_TOOL_RESULT_CHARS", "4000")))
+AI_MAX_RECORD_SNIPPET_CHARS = max(100, int(os.getenv("AI_MAX_RECORD_SNIPPET_CHARS", "700")))
 
 _SCAN_INTENT = {
     "typo", "typos", "mismatch", "mismatches", "error", "errors", "wrong",
     "check", "validate", "validation", "duplicate", "duplicates", "missing",
-    "incorrect", "match", "matches", "unmatched",
+    "incorrect", "match", "matches", "unmatched", "scan", "findings", "issues",
+    "quality",
 }
 _METRIC_INTENT = {
     "count", "counts", "how", "many", "progress", "pending", "percentage",
@@ -118,6 +122,9 @@ def _tokens(query: str) -> set:
 
 
 def is_scan_intent(query: str) -> bool:
+    lowered = query.casefold()
+    if "data quality" in lowered or "data-quality" in lowered:
+        return True
     return bool(_tokens(query) & _SCAN_INTENT)
 
 
@@ -125,13 +132,14 @@ def is_metric_intent(query: str) -> bool:
     return bool(_tokens(query) & _METRIC_INTENT)
 
 
-def _doc_payload(doc: Dict[str, Any], max_chars: int = 700) -> Dict[str, Any]:
+def _doc_payload(doc: Dict[str, Any], max_chars: Optional[int] = None) -> Dict[str, Any]:
+    limit = AI_MAX_RECORD_SNIPPET_CHARS if max_chars is None else max_chars
     return {
         "citation_id": doc["citation_id"],
         "entity": doc["entity"],
         "record_id": doc["record_id"],
         "label": doc["label"],
-        "text": sanitize_text(doc.get("text", ""), max_chars),
+        "text": sanitize_text(doc.get("text", ""), limit),
     }
 
 
@@ -143,7 +151,10 @@ def _context_text(state: AssistantState) -> str:
         "project_metrics": state.get("project_metrics"),
         "tool_results": state.get("tool_results", [])[:6],
     }
-    return sanitize_text(json.dumps(block, default=str), 8000)
+    # Escape angle brackets as JSON unicode escapes so retrieved content cannot close the
+    # <project_data> delimiters or alter the prompt structure; json.loads restores the text.
+    raw = json.dumps(block, default=str).replace("<", "\\u003c").replace(">", "\\u003e")
+    return sanitize_text(raw, 8000)
 
 
 def _system_prompt() -> str:
@@ -210,7 +221,7 @@ def _deterministic_answer(state: AssistantState) -> str:
             f"NDT requests={metrics.get('ndt_requests_total', 0)}, "
             f"NDT outstanding={metrics.get('ndt_outstanding', 0)}."
         )
-    docs = state.get("docs", [])[:3]
+    docs = state.get("docs", [])[:5]
     if docs:
         parts.append("Relevant records:")
         for doc in docs:
@@ -408,7 +419,9 @@ def build_assistant_graph(db: Session, user: UserModel, project_id: int, llm: LL
             history.append({
                 "role": "tool",
                 "tool_call_id": call["id"],
-                "content": sanitize_text(json.dumps(result, default=str), 4000),
+                "content": sanitize_text(
+                    json.dumps(result, default=str), AI_MAX_TOOL_RESULT_CHARS
+                ),
             })
         return {
             "llm_history": history,
@@ -484,6 +497,19 @@ def build_assistant_graph(db: Session, user: UserModel, project_id: int, llm: LL
         }
 
     def finalize(state: AssistantState) -> Dict[str, Any]:
+        retrieval: List[Dict[str, Any]] = []
+        seen_retrieval = set()
+        for doc in list(state.get("docs", [])) + list(state.get("extra_docs", [])):
+            citation_id = doc.get("citation_id")
+            if not citation_id or citation_id in seen_retrieval:
+                continue
+            seen_retrieval.add(citation_id)
+            retrieval.append({
+                "citation_id": citation_id,
+                "entity": doc.get("entity"),
+                "record_id": doc.get("record_id"),
+                "score": doc.get("score"),
+            })
         return {
             "response": {
                 "conversation_id": state["conversation_id"],
@@ -501,6 +527,7 @@ def build_assistant_graph(db: Session, user: UserModel, project_id: int, llm: LL
                 },
                 "verified": bool(state.get("verified", True)),
                 "warnings": list(dict.fromkeys(state.get("warnings", []))),
+                "retrieval": retrieval,
             }
         }
 

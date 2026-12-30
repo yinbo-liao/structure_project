@@ -3,11 +3,12 @@ NDT Sync API Endpoints
 Provides endpoints for synchronizing NDT data between NDT status records and master joints list.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, Header, HTTPException, BackgroundTasks
 from sqlalchemy.orm import Session
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 from ..database import get_db
+from ..idempotency import execute_idempotent
 from ..services.ndt_sync_service import NDTSyncService
 from ..auth import ensure_project_access, get_current_user, user_role_value, UserRole
 from ..models import StructureMasterJointList
@@ -48,7 +49,8 @@ async def get_all_sync_status(
 async def sync_joint_ndt(
     joint_id: int,
     current_user = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> Dict[str, Any]:
     """
     Sync NDT data for a specific joint
@@ -64,20 +66,31 @@ async def sync_joint_ndt(
         raise HTTPException(status_code=404, detail="Joint not found")
     ensure_project_access(db, current_user, joint.project_id)
 
-    sync_service = NDTSyncService(db)
-    result = sync_service.sync_joint_ndt_data(joint_id)
-    
-    if not result.get('success', False):
-        raise HTTPException(status_code=400, detail=result.get('error', 'Sync failed'))
-    
-    return result
+    def run_sync():
+        result = NDTSyncService(db).sync_joint_ndt_data(joint_id)
+        if not result.get('success', False):
+            raise HTTPException(status_code=400, detail=result.get('error', 'Sync failed'))
+        return result
+
+    if idempotency_key:
+        return execute_idempotent(
+            db,
+            current_user.id,
+            idempotency_key,
+            "POST",
+            "/api/v1/ndt-sync/sync/joint",
+            {"joint_id": joint_id},
+            run_sync,
+        )
+    return run_sync()
 
 @router.post("/sync/project/{project_id}")
 async def sync_project_ndt(
     project_id: int,
     background_tasks: BackgroundTasks,
     current_user = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> Dict[str, Any]:
     """
     Sync NDT data for all joints in a project
@@ -88,24 +101,30 @@ async def sync_project_ndt(
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     ensure_project_access(db, current_user, project_id)
 
-    sync_service = NDTSyncService(db)
+    def run_sync():
+        result = NDTSyncService(db).sync_project_ndt_data(project_id)
+        if not result.get('success', False):
+            raise HTTPException(status_code=400, detail=result.get('error', 'Sync failed'))
+        return result
 
-    # For small projects, run synchronously
-    # For large projects, could run in background
-    result = sync_service.sync_project_ndt_data(project_id)
-    
-    if not result.get('success', False):
-        raise HTTPException(status_code=400, detail=result.get('error', 'Sync failed'))
-    
-    return result
+    if idempotency_key:
+        return execute_idempotent(
+            db,
+            current_user.id,
+            idempotency_key,
+            "POST",
+            "/api/v1/ndt-sync/sync/project",
+            {"project_id": project_id},
+            run_sync,
+        )
+    return run_sync()
 
-# NOTE: declared before "/sync/{project_id}" — otherwise "all" is captured by the
-# int path parameter route and the request fails with 422.
 @router.post("/sync/all")
 async def sync_all_projects_ndt(
     background_tasks: BackgroundTasks,
     current_user = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> Dict[str, Any]:
     """
     Sync NDT data for all projects
@@ -115,36 +134,50 @@ async def sync_all_projects_ndt(
     if user_role_value(current_user) != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
 
-    sync_service = NDTSyncService(db)
+    def run_sync():
+        return NDTSyncService(db).sync_all_projects()
 
-    # Run synchronously for now, but could be moved to background
-    result = sync_service.sync_all_projects()
-
-    return result
+    if idempotency_key:
+        return execute_idempotent(
+            db,
+            current_user.id,
+            idempotency_key,
+            "POST",
+            "/api/v1/ndt-sync/sync/all",
+            {"scope": "all"},
+            run_sync,
+        )
+    return run_sync()
 
 @router.post("/sync/{project_id}")
 async def sync_project_ndt_frontend(
     project_id: int,
     background_tasks: BackgroundTasks,
     current_user = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> Dict[str, Any]:
     """
     Sync NDT data for all joints in a project (Frontend Alias)
     """
-    return await sync_project_ndt(project_id, background_tasks, current_user, db)
+    return await sync_project_ndt(
+        project_id, background_tasks, current_user, db, idempotency_key=idempotency_key
+    )
 
 @router.post("/auto-sync/{project_id}")
 async def auto_sync_project_ndt(
     project_id: int,
     background_tasks: BackgroundTasks,
     current_user = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> Dict[str, Any]:
     """
     Auto Sync NDT data for all joints in a project (Frontend Alias)
     """
-    return await sync_project_ndt(project_id, background_tasks, current_user, db)
+    return await sync_project_ndt(
+        project_id, background_tasks, current_user, db, idempotency_key=idempotency_key
+    )
 
 @router.get("/config")
 async def get_sync_config(

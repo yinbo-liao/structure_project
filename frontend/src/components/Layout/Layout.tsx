@@ -1,5 +1,24 @@
-import React, { useCallback, useState } from 'react';
-import { AppBar, Box, CssBaseline, Drawer, IconButton, List, ListItem, ListItemButton, ListItemIcon, ListItemText, Toolbar, Typography, Menu, MenuItem, Avatar, Divider, Button } from '@mui/material';
+import React, { useState } from 'react';
+import {
+  AppBar,
+  Box,
+  CssBaseline,
+  Drawer,
+  IconButton,
+  List,
+  ListItem,
+  ListItemButton,
+  ListItemIcon,
+  ListItemText,
+  Toolbar,
+  Typography,
+  Badge,
+  Menu,
+  MenuItem,
+  Avatar,
+  Divider,
+  Button
+} from '@mui/material';
 import {
   Menu as MenuIcon,
   Dashboard,
@@ -44,7 +63,13 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const [summary, setSummary] = useState<ProjectSummary | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
 
-  const fetchProjectSummary = useCallback(async () => {
+  React.useEffect(() => {
+    if (selectedProject) {
+      fetchProjectSummary();
+    }
+  }, [selectedProject]);
+
+  const fetchProjectSummary = async () => {
     if (!selectedProject) return;
     try {
       const data = await ApiService.getProjectSummary(selectedProject.id);
@@ -52,13 +77,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     } catch (error) {
       console.error('Failed to fetch project summary:', error);
     }
-  }, [selectedProject]);
-
-  React.useEffect(() => {
-    if (selectedProject) {
-      fetchProjectSummary();
-    }
-  }, [selectedProject, fetchProjectSummary]);
+  };
 
   const handleDrawerToggle = () => {
     setMobileOpen(!mobileOpen);

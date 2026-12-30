@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Body
+from fastapi import APIRouter, Depends, Header, HTTPException, status, Query, UploadFile, File, Body, Response
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_, func
@@ -11,17 +11,21 @@ import io
 import logging
 import os
 import json
+import hashlib
 import pandas as pd
-from datetime import datetime
-from app.database import get_db
+from datetime import datetime, timedelta
+from app.database import get_db, SessionLocal
+from app.idempotency import idempotent_route
 
 from app.utils.ndt_report_validator import validate_ndt_report_number, is_valid_ndt_report_number, suggest_correction
+from app.utils.uploads import prepare_upload, enforce_row_limit
+from app.utils.pagination import paginate_query
 
 from app.models import (
     StructureMasterJointList, StructureMaterialRegister,
     StructureFitUpInspection, StructureFinalInspection, StructureNDTRequest,
     NDTTest, StructureNDTStatusRecord, WPSRegister, WelderRegister, NDTRequirement,
-    User as UserModel, Project as ProjectModel, NDTTypes
+    User as UserModel, Project as ProjectModel, NDTTypes, AuditLog
 )
 from app.schemas import (
     StructureMasterJoint as StructureMasterJointSchema, StructureMasterJointCreate,
@@ -47,46 +51,165 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# Simple file-based audit logging (JSON Lines per entity)
+# Durable, hash-chained audit logging (SEC-006)
+_AUDIT_SENSITIVE_KEY_MARKERS = (
+    "password", "passwd", "secret", "token", "authorization", "cookie",
+    "csrf", "api_key", "apikey", "hash", "session", "credential",
+    "private_key", "access_key",
+)
+_AUDIT_MAX_STRING = 500
+_AUDIT_MAX_DEPTH = 6
+
+
 def _audit_snapshot(obj):
     try:
         return {c.name: getattr(obj, c.name) for c in obj.__table__.columns}
     except Exception:
         return {}
 
-def _audit_write(kind: str, entry: dict):
-    try:
-        base_dir = os.path.dirname(os.path.dirname(__file__))
-        log_dir = os.path.join(base_dir, "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        date_tag = datetime.utcnow().strftime('%Y-%m-%d')
-        path = os.path.join(log_dir, f"{date_tag}.log")
-        line = (
-            f"{entry.get('ts')} [{kind}] {entry.get('action')} "
-            f"id={entry.get('id')} project_id={entry.get('project_id')} user={entry.get('user')} "
-            f"before={json.dumps(entry.get('before', {}), default=str)} "
-            f"after={json.dumps(entry.get('after', {}), default=str)}\n"
-        )
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(line)
-    except Exception:
-        pass
 
-def _audit(kind: str, action: str, user, before=None, after=None, record_id: Optional[int] = None, project_id: Optional[int] = None):
+def _audit_redact(value, depth: int = 0):
+    """Recursively drop sensitive keys and cap size/depth for audit details."""
+    if depth > _AUDIT_MAX_DEPTH:
+        return "[truncated]"
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            key_text = str(key)
+            lowered = key_text.lower()
+            if any(marker in lowered for marker in _AUDIT_SENSITIVE_KEY_MARKERS):
+                result[key_text] = "[redacted]"
+            else:
+                result[key_text] = _audit_redact(item, depth + 1)
+        return result
+    if isinstance(value, (list, tuple, set)):
+        return [_audit_redact(item, depth + 1) for item in list(value)[:200]]
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, str):
+        return value if len(value) <= _AUDIT_MAX_STRING else value[:_AUDIT_MAX_STRING] + "[truncated]"
+    if hasattr(value, "__table__"):
+        return "[object]"
+    return value
+
+
+def compute_audit_hash(
+    prev_hash: Optional[str],
+    timestamp,
+    actor: Optional[str],
+    action: str,
+    entity: str,
+    record_id: Optional[int],
+    project_id: Optional[int],
+    details: dict,
+) -> str:
+    """Canonical SHA-256 chain hash over previous hash + audit fields."""
+    ts_text = timestamp.isoformat() if isinstance(timestamp, datetime) else str(timestamp)
+    canonical_details = json.dumps(
+        details or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str
+    )
+    payload = "\n".join(
+        [
+            prev_hash or ("0" * 64),
+            ts_text,
+            actor or "",
+            action or "",
+            entity or "",
+            "" if record_id is None else str(record_id),
+            "" if project_id is None else str(project_id),
+            canonical_details,
+        ]
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _audit_write_db(
+    db: Session,
+    *,
+    entity: str,
+    action: str,
+    actor: Optional[str],
+    details: Optional[dict] = None,
+    record_id: Optional[int] = None,
+    project_id: Optional[int] = None,
+    timestamp: Optional[datetime] = None,
+):
+    ts = timestamp or datetime.utcnow()
+    if isinstance(ts, str):
+        try:
+            ts = datetime.fromisoformat(ts.replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            ts = datetime.utcnow()
+    last = db.query(AuditLog).order_by(AuditLog.id.desc()).first()
+    prev_hash = last.entry_hash if last is not None else ("0" * 64)
+    entry_hash = compute_audit_hash(
+        prev_hash, ts, actor, action, entity, record_id, project_id, details or {}
+    )
+    row = AuditLog(
+        timestamp=ts,
+        actor=actor,
+        action=action,
+        entity=entity,
+        record_id=record_id,
+        project_id=project_id,
+        details=details or {},
+        prev_hash=prev_hash,
+        entry_hash=entry_hash,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def _audit_write(kind: str, entry: dict, db: Optional[Session] = None):
+    owns_session = db is None
+    session = db
+    try:
+        if session is None:
+            session = SessionLocal()
+        return _audit_write_db(
+            session,
+            entity=kind,
+            action=entry.get("action") or "unknown",
+            actor=entry.get("user"),
+            details={
+                "before": _audit_redact(entry.get("before")),
+                "after": _audit_redact(entry.get("after")),
+            },
+            record_id=entry.get("id"),
+            project_id=entry.get("project_id"),
+            timestamp=entry.get("ts"),
+        )
+    finally:
+        if owns_session and session is not None:
+            session.close()
+
+
+def _audit(
+    kind: str,
+    action: str,
+    user,
+    before=None,
+    after=None,
+    record_id: Optional[int] = None,
+    project_id: Optional[int] = None,
+    db: Optional[Session] = None,
+):
     try:
         entry = {
-            "ts": datetime.utcnow().isoformat(),
+            "ts": datetime.utcnow(),
             "entity": kind,
             "action": action,
             "id": record_id,
             "project_id": project_id,
-            "user": getattr(user, "email", None),
+            "user": getattr(user, "email", None) or "system",
             "before": before,
             "after": after,
         }
-        _audit_write(kind, entry)
+        _audit_write(kind, entry, db=db)
     except Exception:
-        pass
+        logger.warning("Audit log write failed for %s/%s", kind, action, exc_info=True)
 
 def _trigger_ndt_sync_by_final_id(db: Session, final_id: int):
     """
@@ -153,46 +276,119 @@ def _trigger_ndt_sync_by_final_id(db: Session, final_id: int):
     except Exception as e:
         logging.error(f"Error triggering NDT sync: {e}")
 
-# Audit log endpoints (admin-only)
+# Audit log endpoints (admin-only, DB-backed with pagination)
+def _audit_row_payload(row: AuditLog) -> dict:
+    details = row.details if isinstance(row.details, dict) else {}
+    return {
+        "id": row.id,
+        "timestamp": row.timestamp.isoformat() if row.timestamp else None,
+        "actor": row.actor,
+        "action": row.action,
+        "entity": row.entity,
+        "record_id": row.record_id,
+        "project_id": row.project_id,
+        "details": details,
+        "prev_hash": row.prev_hash,
+        "entry_hash": row.entry_hash,
+    }
+
+
 @router.get("/audit-logs/dates")
 def list_audit_log_dates(
-    current_user: UserModel = Depends(require_admin)
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(require_admin),
 ):
-    base_dir = os.path.dirname(os.path.dirname(__file__))
-    log_dir = os.path.join(base_dir, "logs")
-    try:
-        files = os.listdir(log_dir)
-    except Exception:
-        files = []
-    dates = [f.replace('.log','') for f in files if f.endswith('.log')]
-    return sorted(dates)
+    rows = db.query(func.date(AuditLog.timestamp)).distinct().all()
+    return sorted(str(row[0]) for row in rows if row[0] is not None)
+
+
+@router.get("/audit-logs")
+def list_audit_logs(
+    date: Optional[str] = Query(None, description="Filter YYYY-MM-DD"),
+    project_id: Optional[int] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(require_admin),
+):
+    query = db.query(AuditLog)
+    if date is not None:
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            raise HTTPException(status_code=400, detail="Invalid date format")
+        start = datetime.strptime(date, "%Y-%m-%d")
+        query = query.filter(AuditLog.timestamp >= start, AuditLog.timestamp < start + timedelta(days=1))
+    if project_id is not None:
+        query = query.filter(AuditLog.project_id == project_id)
+    total = query.count()
+    rows = (
+        query.order_by(AuditLog.timestamp.desc(), AuditLog.id.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    return {
+        "items": [_audit_row_payload(row) for row in rows],
+        "total": total,
+        "skip": skip,
+        "limit": limit,
+    }
+
 
 @router.get("/audit-logs/{date}")
 def get_audit_log_by_date(
     date: str,
-    current_user: UserModel = Depends(require_admin)
+    skip: int = Query(0, ge=0),
+    limit: int = Query(500, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(require_admin),
 ):
     # rudimentary validation YYYY-MM-DD
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
         raise HTTPException(status_code=400, detail="Invalid date format")
-    base_dir = os.path.dirname(os.path.dirname(__file__))
-    path = os.path.join(base_dir, "logs", f"{date}.log")
-    if not os.path.exists(path):
-        return PlainTextResponse("", status_code=200)
-    with open(path, "r", encoding="utf-8") as f:
-        content = f.read()
-    return PlainTextResponse(content, status_code=200)
+    start = datetime.strptime(date, "%Y-%m-%d")
+    query = db.query(AuditLog).filter(
+        AuditLog.timestamp >= start, AuditLog.timestamp < start + timedelta(days=1)
+    )
+    total = query.count()
+    rows = (
+        query.order_by(AuditLog.timestamp, AuditLog.id)
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    lines = []
+    for row in rows:
+        payload = _audit_row_payload(row)
+        details = payload.get("details") or {}
+        lines.append(
+            f"{payload['timestamp']} [{row.entity}] {row.action} "
+            f"id={row.record_id} project_id={row.project_id} user={row.actor} "
+            f"details={json.dumps(details, default=str, sort_keys=True)}\n"
+        )
+    return PlainTextResponse(
+        "".join(lines),
+        status_code=200,
+        headers={"X-Total-Count": str(total)},
+    )
 
 # Structure Master Joint List Routes
 @router.get("/structure/master-joint-list", response_model=List[StructureMasterJointSchema])
 def get_structure_master_joint_list(
+    response: Response,
     skip: int = 0,
     limit: int = Query(1000, ge=1, le=5000),
+    sort: Optional[str] = Query(None, description="Comma-separated sort fields; prefix with - for descending"),
     project_id: Optional[int] = Query(None),
     structure_category: Optional[str] = Query(None),
     page_no: Optional[str] = Query(None),
     block_no: Optional[str] = Query(None),
     joint_no: Optional[str] = Query(None),
+    block_no_contains: Optional[str] = Query(None),
+    draw_no_contains: Optional[str] = Query(None),
+    joint_no_contains: Optional[str] = Query(None),
+    inspection_category_contains: Optional[str] = Query(None),
+    fit_up_report_no_contains: Optional[str] = Query(None),
+    final_report_no_contains: Optional[str] = Query(None),
     exclude_with_fitup: bool = Query(False, description="Exclude joints that already have fit-up records"),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
@@ -221,6 +417,17 @@ def get_structure_master_joint_list(
         query = query.filter(StructureMasterJointList.block_no == block_no)
     if joint_no:
         query = query.filter(StructureMasterJointList.joint_no == joint_no)
+    for field_name, value in (
+        ("block_no", block_no_contains),
+        ("draw_no", draw_no_contains),
+        ("joint_no", joint_no_contains),
+        ("inspection_category", inspection_category_contains),
+        ("fit_up_report_no", fit_up_report_no_contains),
+        ("final_report_no", final_report_no_contains),
+    ):
+        if value:
+            column = getattr(StructureMasterJointList, field_name)
+            query = query.filter(column.ilike(f"%{value}%"))
     
     # Exclude joints that already have fit-up records.
     # A correlated NOT EXISTS keeps this to a single SQL statement regardless
@@ -242,7 +449,16 @@ def get_structure_master_joint_list(
             )
         )
     
-    return query.offset(skip).limit(limit).all()
+    return paginate_query(
+        query,
+        response=response,
+        skip=skip,
+        limit=limit,
+        sort=sort,
+        sortable={name: getattr(StructureMasterJointList, name) for name in (
+            "id", "draw_no", "joint_no", "structure_category", "page_no", "block_no",
+        )},
+    )
 
 @router.post("/structure/master-joint-list", response_model=StructureMasterJointSchema)
 def create_structure_master_joint(
@@ -308,11 +524,13 @@ def delete_structure_master_joint(
     return {"message": "Structure master joint deleted successfully"}
 
 @router.post("/structure/master-joint-list/upload")
+@idempotent_route("/api/v1/structure/master-joint-list/upload")
 def upload_structure_master_joint_list(
     project_id: int = Query(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user: UserModel = Depends(require_editor)
+    current_user: UserModel = Depends(require_editor),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
     # Verify project access
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
@@ -320,15 +538,11 @@ def upload_structure_master_joint_list(
         raise HTTPException(status_code=404, detail="Project not found")
     ensure_project_access(db, current_user, project_id)
 
-    allowed_types = ['text/csv', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
-    if (file.content_type not in allowed_types) and (not file.filename.endswith(('.csv', '.xlsx', '.xls'))):
-        raise HTTPException(status_code=400, detail="File must be CSV or Excel format")
-    
-    try:
-        raw = file.file.read()
-        if len(raw) > 20 * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="File too large (max 20MB)")
+    payload = prepare_upload(file)
+    raw = payload.raw
+    name = payload.filename.lower()
 
+    try:
         def decode_csv(data: bytes) -> str:
             for encoding in ('utf-8-sig', 'utf-16', 'cp1252'):
                 try:
@@ -373,7 +587,6 @@ def upload_structure_master_joint_list(
             return float(text) if text not in ('', '-', '.') else None
 
         records: List[dict] = []
-        name = (file.filename or '').lower()
         if name.endswith('.csv'):
             content = decode_csv(raw)
             sample = content[:2048]
@@ -392,8 +605,15 @@ def upload_structure_master_joint_list(
                     delimiter = '\t' if '\t' in sample else ','
             records = list(csv.DictReader(io.StringIO(content), delimiter=delimiter))
         else:
-            df = pd.read_excel(io.BytesIO(raw))
+            engine = 'openpyxl' if payload.extension == '.xlsx' else 'xlrd'
+            try:
+                df = pd.read_excel(io.BytesIO(raw), engine=engine)
+            except ImportError:
+                raise HTTPException(status_code=400, detail=f"Excel parsing requires '{engine}' for {payload.extension}")
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Failed to parse Excel ({payload.extension}): {exc}")
             records = df.to_dict(orient='records')
+        enforce_row_limit(records)
 
         syn = {
             'draw_no': ['draw_no', 'drawing_no'],
@@ -494,9 +714,15 @@ def upload_structure_master_joint_list(
 # Structure Material Register Routes
 @router.get("/structure/material-register", response_model=List[StructureMaterialRegisterSchema])
 def get_structure_material_register(
+    response: Response,
     skip: int = 0,
     limit: int = Query(1000, ge=1, le=5000, description="Number of records to return (1-5000)"),
+    sort: Optional[str] = Query(None, description="Comma-separated sort fields; prefix with - for descending"),
     project_id: Optional[int] = Query(None),
+    piece_mark_no: Optional[str] = Query(None),
+    material_type: Optional[str] = Query(None),
+    heat_no: Optional[str] = Query(None),
+    inspection_status: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
@@ -512,27 +738,36 @@ def get_structure_material_register(
         if current_user.role != 'admin':
             user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureMaterialRegister.project_id.in_(user_project_ids))
-    
-    return query.offset(skip).limit(limit).all()
 
-@router.get("/structure/material-register/{piece_mark_no}/lookup", response_model=StructureMaterialRegisterSchema)
-def lookup_structure_material_by_piece_mark(
-    piece_mark_no: str,
-    project_id: int = Query(...),
-    db: Session = Depends(get_db),
-    current_user: UserModel = Depends(get_current_user)
-):
-    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    ensure_project_access(db, current_user, project.id)
-    material = db.query(StructureMaterialRegister).filter(
-        StructureMaterialRegister.project_id == project_id,
-        StructureMaterialRegister.piece_mark_no == piece_mark_no,
-    ).first()
-    if not material:
-        raise HTTPException(status_code=404, detail="Material not found")
-    return material
+    if piece_mark_no:
+        query = query.filter(StructureMaterialRegister.piece_mark_no.ilike(f"%{piece_mark_no}%"))
+    if material_type:
+        query = query.filter(StructureMaterialRegister.material_type.ilike(f"%{material_type}%"))
+    if heat_no:
+        query = query.filter(StructureMaterialRegister.heat_no.ilike(f"%{heat_no}%"))
+    if inspection_status:
+        status_value = inspection_status.strip().lower()
+        if status_value == "accepted":
+            query = query.filter(
+                or_(
+                    StructureMaterialRegister.inspection_status.ilike("accepted"),
+                    StructureMaterialRegister.inspection_status.ilike("inspected"),
+                )
+            )
+        else:
+            query = query.filter(StructureMaterialRegister.inspection_status.ilike(status_value))
+
+    return paginate_query(
+        query,
+        response=response,
+        skip=skip,
+        limit=limit,
+        sort=sort,
+        sortable={name: getattr(StructureMaterialRegister, name) for name in (
+            "id", "piece_mark_no", "material_type", "grade", "heat_no",
+            "inspection_status", "created_at", "updated_at",
+        )},
+    )
 
 @router.post("/structure/material-register", response_model=StructureMaterialRegisterSchema)
 def create_structure_material_register(
@@ -592,30 +827,23 @@ def create_structure_material_register(
             )
 
 @router.post("/structure/material-register/upload")
+@idempotent_route("/api/v1/structure/material-register/upload")
 def upload_structure_material_register(
     project_id: int = Query(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user: UserModel = Depends(require_editor)
+    current_user: UserModel = Depends(require_editor),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     ensure_project_access(db, current_user, project.id)
     
-    allowed_types = [
-        'text/csv',
-        'application/vnd.ms-excel',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    ]
-    if (file.content_type not in allowed_types) and (not file.filename.endswith(('.csv', '.xlsx', '.xls'))):
-        raise HTTPException(status_code=400, detail="File must be CSV or Excel format")
-    raw = file.file.read()
-    if len(raw) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large (max 20MB)")
-    
+    payload = prepare_upload(file)
+    raw = payload.raw
     records: List[dict] = []
-    name = (file.filename or '').lower()
+    name = payload.filename.lower()
     if name.endswith('.csv'):
         content = raw.decode('utf-8', errors='ignore').lstrip('\ufeff')
         if (not content.strip()) or (raw[:2] in (b'\xff\xfe', b'\xfe\xff')):
@@ -640,13 +868,13 @@ def upload_structure_material_register(
                     records = df.to_dict(orient='records')
                 except Exception as e:
                     raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {str(e)}")
-    elif name.endswith('.xlsx') or name.endswith('.xlsm'):
+    elif name.endswith('.xlsx'):
         try:
             df = pd.read_excel(io.BytesIO(raw), engine='openpyxl')
         except ImportError:
-            raise HTTPException(status_code=400, detail="Excel parsing requires 'openpyxl' for .xlsx/.xlsm")
+            raise HTTPException(status_code=400, detail="Excel parsing requires 'openpyxl' for .xlsx")
         except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Failed to parse Excel (.xlsx/.xlsm): {str(e)}")
+            raise HTTPException(status_code=400, detail=f"Failed to parse Excel (.xlsx): {str(e)}")
         records = df.to_dict(orient='records')
     elif name.endswith('.xls'):
         try:
@@ -657,8 +885,9 @@ def upload_structure_material_register(
             raise HTTPException(status_code=400, detail=f"Failed to parse Excel (.xls): {str(e)}")
         records = df.to_dict(orient='records')
     else:
-        raise HTTPException(status_code=400, detail="Unsupported file format. Use CSV, .xlsx, .xlsm, or .xls")
-    
+        raise HTTPException(status_code=400, detail="Unsupported file format. Use .csv, .xlsx, or .xls")
+    enforce_row_limit(records)
+
     def _norm_key(k: str) -> str:
         s = str(k or '').strip().lower().replace(' ', '_').lstrip('\ufeff')
         synonyms = {
@@ -858,9 +1087,16 @@ def delete_structure_material_register(
 # Structure Fit-up Inspection Routes
 @router.get("/structure/fitup-inspection", response_model=List[StructureFitUpInspectionSchema])
 def get_structure_fitup_inspections(
+    response: Response,
     skip: int = 0,
     limit: int = Query(1000, ge=1, le=5000),
+    sort: Optional[str] = Query(None, description="Comma-separated sort fields; prefix with - for descending"),
     project_id: Optional[int] = Query(None),
+    draw_no: Optional[str] = Query(None),
+    joint_no: Optional[str] = Query(None),
+    piece_mark: Optional[str] = Query(None),
+    fit_up_report_no: Optional[str] = Query(None),
+    fit_up_result: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
@@ -876,8 +1112,32 @@ def get_structure_fitup_inspections(
         if current_user.role != 'admin':
             user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureFitUpInspection.project_id.in_(user_project_ids))
+    if draw_no:
+        query = query.filter(StructureFitUpInspection.draw_no.ilike(f"%{draw_no.strip()}%"))
+    if joint_no:
+        query = query.filter(StructureFitUpInspection.joint_no.ilike(f"%{joint_no.strip()}%"))
+    if piece_mark:
+        pattern = f"%{piece_mark.strip()}%"
+        query = query.filter(or_(
+            StructureFitUpInspection.part1_piece_mark_no.ilike(pattern),
+            StructureFitUpInspection.part2_piece_mark_no.ilike(pattern),
+        ))
+    if fit_up_report_no:
+        query = query.filter(StructureFitUpInspection.fit_up_report_no.ilike(f"%{fit_up_report_no.strip()}%"))
+    if fit_up_result:
+        query = query.filter(func.lower(StructureFitUpInspection.fit_up_result) == fit_up_result.strip().lower())
     
-    return query.offset(skip).limit(limit).all()
+    return paginate_query(
+        query,
+        response=response,
+        skip=skip,
+        limit=limit,
+        sort=sort,
+        sortable={name: getattr(StructureFitUpInspection, name) for name in (
+            "id", "draw_no", "joint_no", "fit_up_report_no", "fit_up_result",
+            "fit_up_date", "created_at", "updated_at",
+        )},
+    )
 
 @router.get("/structure/fitup-inspection/filters")
 def get_structure_fitup_filters(
@@ -1297,9 +1557,16 @@ def sync_structure_fitup_materials(
 # Structure Final Inspection Routes
 @router.get("/structure/final-inspection", response_model=List[StructureFinalInspectionSchema])
 def get_structure_final_inspections(
+    response: Response,
     skip: int = 0,
     limit: int = Query(1000, ge=1, le=5000),
+    sort: Optional[str] = Query(None, description="Comma-separated sort fields; prefix with - for descending"),
     project_id: Optional[int] = Query(None),
+    structure_category: Optional[str] = Query(None),
+    draw_no: Optional[str] = Query(None),
+    joint_no: Optional[str] = Query(None),
+    final_report_no: Optional[str] = Query(None),
+    final_result: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
@@ -1315,8 +1582,28 @@ def get_structure_final_inspections(
         if current_user.role != 'admin':
             user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(StructureFinalInspection.project_id.in_(user_project_ids))
+    if structure_category:
+        query = query.filter(func.lower(StructureFinalInspection.structure_category) == structure_category.strip().lower())
+    if draw_no:
+        query = query.filter(func.lower(StructureFinalInspection.draw_no) == draw_no.strip().lower())
+    if joint_no:
+        query = query.filter(StructureFinalInspection.joint_no.ilike(f"%{joint_no.strip()}%"))
+    if final_report_no:
+        query = query.filter(StructureFinalInspection.final_report_no.ilike(f"%{final_report_no.strip()}%"))
+    if final_result:
+        query = query.filter(func.lower(StructureFinalInspection.final_result) == final_result.strip().lower())
     
-    final_inspections = query.offset(skip).limit(limit).all()
+    final_inspections = paginate_query(
+        query,
+        response=response,
+        skip=skip,
+        limit=limit,
+        sort=sort,
+        sortable={name: getattr(StructureFinalInspection, name) for name in (
+            "id", "joint_no", "draw_no", "final_report_no", "final_result",
+            "created_at", "updated_at",
+        )},
+    )
     
     # Add joint information from fit-up records
     for final_inspection in final_inspections:
@@ -1737,10 +2024,13 @@ def delete_structure_final_inspection(
 # Structure NDT Request Routes
 @router.get("/structure/ndt-requests", response_model=List[StructureNDTRequestSchema])
 def get_structure_ndt_requests(
+    response: Response,
     skip: int = 0,
     limit: int = Query(1000, ge=1, le=5000),
+    sort: Optional[str] = Query(None, description="Comma-separated sort fields; prefix with - for descending"),
     project_id: Optional[int] = Query(None),
     status: Optional[str] = Query(None),
+    ndt_type: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
@@ -1759,8 +2049,20 @@ def get_structure_ndt_requests(
     
     if status:
         query = query.filter(StructureNDTRequest.status == status)
+    if ndt_type:
+        query = query.filter(StructureNDTRequest.ndt_type.ilike(f"%{ndt_type.strip()}%"))
     
-    return query.offset(skip).limit(limit).all()
+    return paginate_query(
+        query,
+        response=response,
+        skip=skip,
+        limit=limit,
+        sort=sort,
+        sortable={name: getattr(StructureNDTRequest, name) for name in (
+            "id", "joint_no", "draw_no", "ndt_type", "status", "request_time",
+            "created_at", "updated_at",
+        )},
+    )
 
 @router.post("/structure/ndt-requests", response_model=StructureNDTRequestSchema)
 def create_structure_ndt_request(
@@ -2219,8 +2521,10 @@ def delete_structure_ndt_request(
 # Structure NDT Tests Routes (shared with pipe projects)
 @router.get("/structure/ndt-tests", response_model=List[NDTTestSchema])
 def get_structure_ndt_tests(
+    response: Response,
     skip: int = 0,
     limit: int = Query(1000, ge=1, le=5000),
+    sort: Optional[str] = Query(None, description="Comma-separated sort fields; prefix with - for descending"),
     project_id: Optional[int] = Query(None),
     final_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
@@ -2239,7 +2543,16 @@ def get_structure_ndt_tests(
             query = query.filter(NDTTest.project_id.in_(user_project_ids))
     if final_id:
         query = query.filter(NDTTest.final_id == final_id)
-    return query.offset(skip).limit(min(limit, 500)).all()
+    return paginate_query(
+        query,
+        response=response,
+        skip=skip,
+        limit=min(limit, 500),
+        sort=sort,
+        sortable={name: getattr(NDTTest, name) for name in (
+            "id", "final_id", "method", "result", "test_date", "created_at",
+        )},
+    )
 
 @router.post("/structure/ndt-tests", response_model=NDTTestSchema)
 def create_structure_ndt_test(
@@ -2380,9 +2693,11 @@ def get_structure_ndt_status(
 
 @router.get("/structure/ndt-status-records", response_model=List[StructureNDTStatusRecordSchema])
 def get_structure_ndt_status_records(
+    response: Response,
     project_id: int = Query(...),
     skip: int = Query(0, ge=0),
     limit: int = Query(1000, ge=1, le=5000),
+    sort: Optional[str] = Query(None, description="Comma-separated sort fields; prefix with - for descending"),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
@@ -2426,7 +2741,16 @@ def get_structure_ndt_status_records(
         StructureNDTStatusRecord.ndt_type.isnot(None)
     )
     
-    return q.offset(skip).limit(limit).all()
+    return paginate_query(
+        q,
+        response=response,
+        skip=skip,
+        limit=limit,
+        sort=sort,
+        sortable={name: getattr(StructureNDTStatusRecord, name) for name in (
+            "id", "final_id", "ndt_type", "ndt_result", "joint_no", "created_at",
+        )},
+    )
 
 # Structure NDT Requirements Routes
 @router.get("/structure/ndt-requirements", response_model=List[dict])
@@ -2441,7 +2765,7 @@ def get_structure_ndt_requirements(
     ensure_project_access(db, current_user, project.id)
     
     requirements = db.query(NDTRequirement).filter(NDTRequirement.project_id == project_id).all()
-    return [{"id": req.id, "project_id": req.project_id, "method": req.method, "required": req.required} for req in requirements]
+    return [{"method": req.method, "required": req.required} for req in requirements]
 
 @router.post("/structure/ndt-requirements", response_model=dict)
 def create_structure_ndt_requirement(
@@ -2459,34 +2783,17 @@ def create_structure_ndt_requirement(
     db.add(requirement)
     db.commit()
     db.refresh(requirement)
-    return {"id": requirement.id, "project_id": requirement.project_id, "method": requirement.method, "required": requirement.required}
-
-@router.delete("/structure/ndt-requirements/{req_id}")
-def delete_structure_ndt_requirement(
-    req_id: int,
-    project_id: Optional[int] = Query(None),
-    db: Session = Depends(get_db),
-    current_user: UserModel = Depends(require_editor)
-):
-    requirement = db.query(NDTRequirement).filter(NDTRequirement.id == req_id).first()
-    if not requirement:
-        raise HTTPException(status_code=404, detail="NDT requirement not found")
-    if project_id is not None and requirement.project_id != project_id:
-        raise HTTPException(status_code=404, detail="NDT requirement not found in project")
-    project = db.query(ProjectModel).filter(ProjectModel.id == requirement.project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    ensure_project_access(db, current_user, project.id)
-    db.delete(requirement)
-    db.commit()
-    return {"message": "NDT requirement deleted"}
+    return {"method": requirement.method, "required": requirement.required}
 
 # General Registers (WPS & Welder) — structure-only app exposure
 @router.get("/wps-register")
 def get_wps_register(
+    response: Response,
     skip: int = 0,
     limit: int = Query(1000, ge=1, le=5000),
+    sort: Optional[str] = Query(None, description="Comma-separated sort fields; prefix with - for descending"),
     project_id: Optional[int] = Query(None),
+    job_trade: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
@@ -2501,7 +2808,18 @@ def get_wps_register(
         if current_user.role != 'admin':
             user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(WPSRegister.project_id.in_(user_project_ids))
-    return query.offset(skip).limit(limit).all()
+    if job_trade:
+        query = query.filter(WPSRegister.job_trade.ilike(job_trade.strip()))
+    return paginate_query(
+        query,
+        response=response,
+        skip=skip,
+        limit=limit,
+        sort=sort,
+        sortable={name: getattr(WPSRegister, name) for name in (
+            "id", "wps_no", "job_trade", "status", "created_at", "updated_at",
+        )},
+    )
 
 @router.post("/wps-register")
 def create_wps_register(
@@ -2520,11 +2838,13 @@ def create_wps_register(
     return wps
 
 @router.post("/wps-register/upload")
+@idempotent_route("/api/v1/wps-register/upload")
 def upload_wps_register(
     project_id: int = Query(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user: UserModel = Depends(require_admin)
+    current_user: UserModel = Depends(require_admin),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
     """Import WPS records from CSV/Excel.
 
@@ -2537,24 +2857,15 @@ def upload_wps_register(
         raise HTTPException(status_code=404, detail="Project not found")
     ensure_project_access(db, current_user, project_id)
 
-    allowed_types = [
-        'text/csv',
-        'application/vnd.ms-excel',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    ]
-    if (file.content_type not in allowed_types) and (not (file.filename or '').endswith(('.csv', '.xlsx', '.xls', '.xlsm'))):
-        raise HTTPException(status_code=400, detail="File must be CSV or Excel format")
-    raw = file.file.read()
-    if len(raw) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large (max 20MB)")
-
+    payload = prepare_upload(file)
+    raw = payload.raw
     records: List[dict] = []
-    name = (file.filename or '').lower()
+    name = payload.filename.lower()
     if name.endswith('.csv'):
         content = raw.decode('utf-8-sig', errors='ignore')
         if (not content.strip()) or (raw[:2] in (b'\xff\xfe', b'\xfe\xff')):
             try:
-                content = raw.decode('utf-16', errors='ignore').lstrip('﻿')
+                content = raw.decode('utf-16', errors='ignore').lstrip('\ufeff')
             except Exception:
                 pass
         sample = content[:1024]
@@ -2567,13 +2878,13 @@ def upload_wps_register(
                 records = list(csv.DictReader(io.StringIO(content), delimiter=delim))
             except Exception as e:
                 raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {str(e)}")
-    elif name.endswith(('.xlsx', '.xlsm')):
+    elif name.endswith('.xlsx'):
         try:
             df = pd.read_excel(io.BytesIO(raw), engine='openpyxl')
         except ImportError:
-            raise HTTPException(status_code=400, detail="Excel parsing requires 'openpyxl' for .xlsx/.xlsm")
+            raise HTTPException(status_code=400, detail="Excel parsing requires 'openpyxl' for .xlsx")
         except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Failed to parse Excel (.xlsx/.xlsm): {str(e)}")
+            raise HTTPException(status_code=400, detail=f"Failed to parse Excel (.xlsx): {str(e)}")
         records = df.to_dict(orient='records')
     elif name.endswith('.xls'):
         try:
@@ -2584,10 +2895,11 @@ def upload_wps_register(
             raise HTTPException(status_code=400, detail=f"Failed to parse Excel (.xls): {str(e)}")
         records = df.to_dict(orient='records')
     else:
-        raise HTTPException(status_code=400, detail="Unsupported file format. Use CSV, .xlsx, .xlsm, or .xls")
+        raise HTTPException(status_code=400, detail="Unsupported file format. Use .csv, .xlsx, or .xls")
+    enforce_row_limit(records)
 
     def _norm_key(k: str) -> str:
-        s = str(k or '').strip().lower().replace(' ', '_').lstrip('﻿')
+        s = str(k or '').strip().lower().replace(' ', '_').lstrip('\ufeff')
         s = re.sub(r'[^a-z0-9_]', '', s)
         synonyms = {
             'wps': 'wps_no',
@@ -2746,9 +3058,13 @@ def _welder_duplicate_detail(key) -> str:
 
 @router.get("/welder-register")
 def get_welder_register(
+    response: Response,
     skip: int = 0,
     limit: int = Query(1000, ge=1, le=5000),
+    sort: Optional[str] = Query(None, description="Comma-separated sort fields; prefix with - for descending"),
     project_id: Optional[int] = Query(None),
+    qualification: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
@@ -2763,7 +3079,20 @@ def get_welder_register(
         if current_user.role != 'admin':
             user_project_ids = get_user_project_ids(db, current_user)
             query = query.filter(WelderRegister.project_id.in_(user_project_ids))
-    return query.offset(skip).limit(limit).all()
+    if qualification:
+        query = query.filter(WelderRegister.qualification.ilike(qualification.strip()))
+    if status:
+        query = query.filter(WelderRegister.status.ilike(status.strip()))
+    return paginate_query(
+        query,
+        response=response,
+        skip=skip,
+        limit=limit,
+        sort=sort,
+        sortable={name: getattr(WelderRegister, name) for name in (
+            "id", "welder_no", "qualification", "status", "created_at", "updated_at",
+        )},
+    )
 
 @router.post("/welder-register")
 def create_welder_register(
@@ -2814,11 +3143,13 @@ def create_welder_register(
     return welder
 
 @router.post("/welder-register/upload")
+@idempotent_route("/api/v1/welder-register/upload")
 def upload_welder_register(
     project_id: int = Query(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user: UserModel = Depends(require_admin)
+    current_user: UserModel = Depends(require_admin),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ):
     """Import welder records from CSV/Excel.
 
@@ -2831,24 +3162,15 @@ def upload_welder_register(
         raise HTTPException(status_code=404, detail="Project not found")
     ensure_project_access(db, current_user, project_id)
 
-    allowed_types = [
-        'text/csv',
-        'application/vnd.ms-excel',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    ]
-    if (file.content_type not in allowed_types) and (not (file.filename or '').endswith(('.csv', '.xlsx', '.xls', '.xlsm'))):
-        raise HTTPException(status_code=400, detail="File must be CSV or Excel format")
-    raw = file.file.read()
-    if len(raw) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large (max 20MB)")
-
+    payload = prepare_upload(file)
+    raw = payload.raw
     records: List[dict] = []
-    name = (file.filename or '').lower()
+    name = payload.filename.lower()
     if name.endswith('.csv'):
         content = raw.decode('utf-8-sig', errors='ignore')
         if (not content.strip()) or (raw[:2] in (b'\xff\xfe', b'\xfe\xff')):
             try:
-                content = raw.decode('utf-16', errors='ignore').lstrip('﻿')
+                content = raw.decode('utf-16', errors='ignore').lstrip('\ufeff')
             except Exception:
                 pass
         sample = content[:1024]
@@ -2861,13 +3183,13 @@ def upload_welder_register(
                 records = list(csv.DictReader(io.StringIO(content), delimiter=delim))
             except Exception as e:
                 raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {str(e)}")
-    elif name.endswith(('.xlsx', '.xlsm')):
+    elif name.endswith('.xlsx'):
         try:
             df = pd.read_excel(io.BytesIO(raw), engine='openpyxl')
         except ImportError:
-            raise HTTPException(status_code=400, detail="Excel parsing requires 'openpyxl' for .xlsx/.xlsm")
+            raise HTTPException(status_code=400, detail="Excel parsing requires 'openpyxl' for .xlsx")
         except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Failed to parse Excel (.xlsx/.xlsm): {str(e)}")
+            raise HTTPException(status_code=400, detail=f"Failed to parse Excel (.xlsx): {str(e)}")
         records = df.to_dict(orient='records')
     elif name.endswith('.xls'):
         try:
@@ -2878,10 +3200,11 @@ def upload_welder_register(
             raise HTTPException(status_code=400, detail=f"Failed to parse Excel (.xls): {str(e)}")
         records = df.to_dict(orient='records')
     else:
-        raise HTTPException(status_code=400, detail="Unsupported file format. Use CSV, .xlsx, .xlsm, or .xls")
+        raise HTTPException(status_code=400, detail="Unsupported file format. Use .csv, .xlsx, or .xls")
+    enforce_row_limit(records)
 
     def _norm_key(k: str) -> str:
-        s = str(k or '').strip().lower().replace(' ', '_').lstrip('﻿')
+        s = str(k or '').strip().lower().replace(' ', '_').lstrip('\ufeff')
         s = re.sub(r'[^a-z0-9_]', '', s)
         synonyms = {
             'welder_no': 'welder_no',
@@ -3099,53 +3422,6 @@ def download_structure_material_excel_template(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate template: {str(e)}")
 
-def _build_ndt_status_record_from_final(db: Session, final: StructureFinalInspection) -> StructureNDTStatusRecord:
-    """Build (unsaved) NDT status record from a final inspection + its fit-up."""
-    fitup = None
-    if final.fitup_id:
-        fitup = db.query(StructureFitUpInspection).filter(StructureFitUpInspection.id == final.fitup_id).first()
-
-    new_rec = StructureNDTStatusRecord(
-        project_id=final.project_id,
-        final_id=final.id,
-        block_no=getattr(final, 'block_no', None),
-        draw_no=getattr(final, 'draw_no', None),
-        joint_no=getattr(final, 'joint_no', None),
-        structure_category=getattr(final, 'structure_category', None),
-        page_no=getattr(final, 'page_no', None),
-        # Try to get drawing_rev from fitup if available
-        drawing_rev=getattr(fitup, 'drawing_rev', None) if fitup else None,
-        # Calculate thickness from fitup
-        thickness=(fitup.master_joint.thickness if fitup and fitup.master_joint else (fitup.part1_thickness or fitup.part2_thickness) if fitup else None),
-        weld_type=getattr(final, 'weld_type', None),
-        welder_no=getattr(final, 'welder_no', None),
-        # Use weld_length from final if available, otherwise None
-        weld_length=getattr(final, 'weld_length', None),
-        weld_site=getattr(final, 'weld_site', None),
-        ndt_type=getattr(final, 'ndt_type', None),
-        ndt_report_no=getattr(final, 'final_report_no', None),
-        ndt_result=getattr(final, 'final_result', None),
-        rejected_length=0.0,
-        # Set test_length to weld_length if available
-        test_length=getattr(final, 'weld_length', None)
-    )
-
-    if fitup:
-        if not new_rec.block_no and getattr(fitup, 'block_no', None):
-            new_rec.block_no = fitup.block_no
-        if not new_rec.draw_no and getattr(fitup, 'draw_no', None):
-            new_rec.draw_no = fitup.draw_no
-        if not new_rec.structure_category and getattr(fitup, 'structure_category', None):
-            new_rec.structure_category = fitup.structure_category
-        if not new_rec.page_no and getattr(fitup, 'page_no', None):
-            new_rec.page_no = fitup.page_no
-        if not new_rec.drawing_rev and getattr(fitup, 'drawing_rev', None):
-            new_rec.drawing_rev = fitup.drawing_rev
-        if not new_rec.weld_site and getattr(fitup, 'weld_site', None):
-            new_rec.weld_site = fitup.weld_site
-    return new_rec
-
-
 @router.post("/structure/ndt-status-records/ensure", response_model=StructureNDTStatusRecordSchema)
 def ensure_structure_ndt_status_record(
     final_id: int,
@@ -3169,104 +3445,68 @@ def ensure_structure_ndt_status_record(
             raise HTTPException(status_code=404, detail="Structure Final Inspection not found")
         ensure_project_access(db, current_user, final.project_id)
 
-        new_rec = _build_ndt_status_record_from_final(db, final)
+        # Try to get fitup details for additional information
+        fitup = None
+        if final.fitup_id:
+            fitup = db.query(StructureFitUpInspection).filter(StructureFitUpInspection.id == final.fitup_id).first()
+        
+        # Create new record with safe defaults for missing fields
+        new_rec = StructureNDTStatusRecord(
+            project_id=final.project_id,
+            final_id=final.id,
+            block_no=getattr(final, 'block_no', None),
+            draw_no=getattr(final, 'draw_no', None),
+            joint_no=getattr(final, 'joint_no', None),
+            structure_category=getattr(final, 'structure_category', None),
+            page_no=getattr(final, 'page_no', None),
+            # Try to get drawing_rev from fitup if available
+            drawing_rev=getattr(fitup, 'drawing_rev', None) if fitup else None,
+            # Calculate thickness from fitup
+            thickness=(fitup.master_joint.thickness if fitup and fitup.master_joint else (fitup.part1_thickness or fitup.part2_thickness) if fitup else None),
+            weld_type=getattr(final, 'weld_type', None),
+            welder_no=getattr(final, 'welder_no', None),
+            # Use weld_length from final if available, otherwise None
+            weld_length=getattr(final, 'weld_length', None),
+            weld_site=getattr(final, 'weld_site', None),
+            ndt_type=getattr(final, 'ndt_type', None),
+            ndt_report_no=getattr(final, 'final_report_no', None),
+            ndt_result=getattr(final, 'final_result', None),
+            rejected_length=0.0,
+            # Set test_length to weld_length if available
+            test_length=getattr(final, 'weld_length', None)
+        )
+        
+        # If we have fitup, try to get additional fields
+        if fitup:
+            if not new_rec.block_no and getattr(fitup, 'block_no', None):
+                new_rec.block_no = fitup.block_no
+            if not new_rec.draw_no and getattr(fitup, 'draw_no', None):
+                new_rec.draw_no = fitup.draw_no
+            if not new_rec.structure_category and getattr(fitup, 'structure_category', None):
+                new_rec.structure_category = fitup.structure_category
+            if not new_rec.page_no and getattr(fitup, 'page_no', None):
+                new_rec.page_no = fitup.page_no
+            if not new_rec.drawing_rev and getattr(fitup, 'drawing_rev', None):
+                new_rec.drawing_rev = fitup.drawing_rev
+            if not new_rec.weld_site and getattr(fitup, 'weld_site', None):
+                new_rec.weld_site = fitup.weld_site
+        
         db.add(new_rec)
         db.commit()
         db.refresh(new_rec)
         return new_rec
-
+        
     except HTTPException:
         raise
     except Exception as e:
-        db.rollback()
         print(f"Error ensuring NDT status record: {e}")
         # Provide more specific error message
         error_detail = f"Failed to create NDT status record: {str(e)}"
-        if "NOT NULL constraint" in str(error_detail):
+        if "NOT NULL constraint" in str(e):
             error_detail = "Missing required fields to create NDT status record. Please ensure the final inspection has all required joint information."
-        elif "foreign key constraint" in str(error_detail):
+        elif "foreign key constraint" in str(e):
             error_detail = "Invalid final inspection reference."
         raise HTTPException(status_code=500, detail=error_detail)
-
-
-@router.post("/structure/ndt-status-records/cleanup-orphaned")
-def cleanup_orphaned_ndt_status_records(
-    project_id: int = Query(...),
-    dry_run: bool = Query(True),
-    db: Session = Depends(get_db),
-    current_user: UserModel = Depends(require_editor)
-):
-    """Find (and optionally delete) NDT status records whose final inspection no longer exists."""
-    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    ensure_project_access(db, current_user, project_id)
-
-    records = db.query(StructureNDTStatusRecord).filter(
-        StructureNDTStatusRecord.project_id == project_id
-    ).all()
-    final_ids = {
-        row[0]
-        for row in db.query(StructureFinalInspection.id).filter(
-            StructureFinalInspection.project_id == project_id
-        ).all()
-    }
-    orphaned = [rec for rec in records if rec.final_id not in final_ids]
-
-    if not dry_run and orphaned:
-        for rec in orphaned:
-            db.delete(rec)
-        db.commit()
-
-    return {
-        "dry_run": dry_run,
-        "total_records": len(records),
-        "orphaned_count": len(orphaned),
-        "records": [
-            {
-                "id": rec.id,
-                "final_id": rec.final_id,
-                "joint_no": rec.joint_no,
-                "ndt_type": rec.ndt_type,
-            }
-            for rec in orphaned
-        ],
-    }
-
-
-@router.post("/structure/ndt-status-records/backfill")
-def backfill_ndt_status_records(
-    project_id: int = Query(...),
-    db: Session = Depends(get_db),
-    current_user: UserModel = Depends(require_editor)
-):
-    """Create NDT status records for final inspections in the project that have none."""
-    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    ensure_project_access(db, current_user, project_id)
-
-    existing_final_ids = {
-        row[0]
-        for row in db.query(StructureNDTStatusRecord.final_id).filter(
-            StructureNDTStatusRecord.project_id == project_id
-        ).all()
-    }
-    finals = db.query(StructureFinalInspection).filter(
-        StructureFinalInspection.project_id == project_id
-    ).all()
-    created = 0
-    try:
-        for final in finals:
-            if final.id in existing_final_ids:
-                continue
-            db.add(_build_ndt_status_record_from_final(db, final))
-            created += 1
-        db.commit()
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=f"Failed to backfill NDT status records: {str(e)}")
-    return {"created": created}
 
 @router.put("/structure/ndt-status-records/{record_id}", response_model=StructureNDTStatusRecordSchema)
 def update_structure_ndt_status_record(

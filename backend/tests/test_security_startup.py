@@ -16,6 +16,7 @@ STRONG_ENV = {
     "DEFAULT_ADMIN_PASSWORD": STRONG_ADMIN_PASSWORD,
     "DB_TYPE": "postgres",
     "DATABASE_URL": "postgresql://app:Very-Strong-Db-Pass-987@db:5432/mpdms",
+    "AI_ALLOW_MOCK": "false",
 }
 
 
@@ -44,6 +45,17 @@ def test_production_rejects_missing_or_weak_secret_key(secret):
 def test_production_rejects_debug_true():
     with pytest.raises(RuntimeError, match="DEBUG"):
         validate_production_config(_env(DEBUG="true"))
+
+
+def test_production_requires_explicit_ai_mock_disabled():
+    # Unset defaults to true in the legacy /ai/* routes; production must set false.
+    env = _env()
+    env.pop("AI_ALLOW_MOCK")
+    with pytest.raises(RuntimeError, match="AI_ALLOW_MOCK"):
+        validate_production_config(env)
+    with pytest.raises(RuntimeError, match="AI_ALLOW_MOCK"):
+        validate_production_config(_env(AI_ALLOW_MOCK="true"))
+    assert production_config_violations(_env(AI_ALLOW_MOCK="false")) == []
 
 
 @pytest.mark.parametrize("password", [None, "", "short", "admin123", "password123", "changeme"])
@@ -90,7 +102,10 @@ def test_startup_event_fails_fast_on_insecure_production_config(monkeypatch):
         asyncio.run(app_main.startup_event())
 
 
-def test_ensure_default_users_flags_seed_password(db_session, monkeypatch):
+def test_ensure_default_users_flags_seed_password(admin_token, db_session, monkeypatch):
+    # Depend on the session admin fixture explicitly: it starts the app (tables
+    # + seeded admin) and rotates the seed password to TEST_ADMIN_PASSWORD so
+    # this test is independent of collection/execution order.
     from app import main as app_main
     from app.models import User
     from tests.conftest import TEST_ADMIN_PASSWORD

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -18,6 +19,18 @@ def _env_int(name: str, default: int) -> int:
         return int(os.getenv(name, str(default)))
     except (TypeError, ValueError):
         return default
+
+
+def _retry_delay_seconds(attempt: int) -> float:
+    """Bounded exponential backoff with equal jitter (attempt is zero-based)."""
+    try:
+        base = max(0.0, float(os.getenv("AI_RETRY_BASE_SECONDS", "1")))
+        cap = max(0.0, float(os.getenv("AI_RETRY_MAX_SECONDS", "4")))
+    except (TypeError, ValueError):
+        base, cap = 1.0, 4.0
+    if cap <= 0 or base <= 0:
+        return 0.0
+    return min(base * (2 ** attempt), cap) * random.uniform(0.5, 1.0)
 
 
 def api_key() -> str:
@@ -115,7 +128,7 @@ class LLMClient:
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
                 if attempt + 1 < self.max_retries:
-                    time.sleep(min(2 ** attempt, 4))
+                    time.sleep(_retry_delay_seconds(attempt))
                 continue
 
             if response.status_code == 200:
@@ -137,7 +150,7 @@ class LLMClient:
                     status_code=response.status_code,
                 )
                 if attempt + 1 < self.max_retries:
-                    time.sleep(min(2 ** attempt, 4))
+                    time.sleep(_retry_delay_seconds(attempt))
                 continue
             raise LLMError(
                 "AI upstream rejected the request",

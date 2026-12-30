@@ -2,6 +2,29 @@
 
 A comprehensive digital inspection management system designed for fabrication projects with advanced user management, multi-project support, and real-time analytics.
 
+> **DSH web-application agent plugin suite.** The `qa-engineering-suite` DSH skill/plugin lives in
+> [`dsh-plugins/qa-engineering-suite/`](dsh-plugins/qa-engineering-suite/) (installed copy under
+> `.dsh/skills/qa-engineering-suite/`, deterministic package `qa-engineering-suite.zip` +
+> `.sha256`; build/install with `python build_dsh_plugin.py --install <project>`). v0.7 adds a
+> real installable Cordis plugin in
+> [`dsh-plugins/dsh-qa-engineering-suite/`](dsh-plugins/dsh-qa-engineering-suite/) (embedded
+> skill + prompt section + six side-effect-free tools including `qa_task_review`), project
+> profiles/adapters (`.qa-suite.yml`, `--init`, `--doctor`), schema-versioned evidence with
+> required-dimension verdict enforcement, task/Team Relay verification
+> (`qa_task_verify.py`: acceptance/checks/write-scope/relay report), self-contained merged
+> evidence with artifact SHA-256s, structure-specific check templates, and stricter
+> redaction/environment defaults. It covers security/reliability review, UX and performance
+> budgets, RAG-memory evaluation, seeded Playwright E2E, API/PostgreSQL performance gates,
+> bundle gzip budgets, and durable `Idempotency-Key` retries. See the plugin READMEs,
+> [`docs/structure-project-upgrade-plan.md`](docs/structure-project-upgrade-plan.md),
+> [`docs/wave-b-security-report.md`](docs/wave-b-security-report.md),
+> [`docs/performance-baseline.md`](docs/performance-baseline.md) /
+> [`docs/web-development-improvement-plan.md`](docs/web-development-improvement-plan.md).
+> Verified baseline (2026-12-30, after Wave B): full `qa_gate --profile full --run` PASS,
+> 245 backend tests at 70% coverage, 21 QA-script self-tests + 17 plugin stub tests + real
+> Cordis integration, 63-case offline AI/RAG eval, 8/8 seeded Playwright E2E,
+> bundle/API/PostgreSQL load and EXPLAIN budgets pass.
+
 ## 🌟 Features
 
 ### Core Functionality

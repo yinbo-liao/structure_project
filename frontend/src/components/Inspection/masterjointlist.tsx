@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Container,
   Paper,
@@ -24,6 +24,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import EditableTable, { Column } from '../Common/EditableTable';
 import { ErrorState, LoadingState } from '../Common/AsyncState';
 import { useAsyncData } from '../../hooks/useAsyncData';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import ApiService from '../../services/api';
 
 const MasterJointList: React.FC = () => {
@@ -45,6 +46,17 @@ const MasterJointList: React.FC = () => {
   const [searchInspectionCategory, setSearchInspectionCategory] = useState('');
   const [searchFitUpReportNo, setSearchFitUpReportNo] = useState('');
   const [searchFinalReportNo, setSearchFinalReportNo] = useState('');
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(50);
+
+  const debouncedFilters = useDebouncedValue({
+    block_no_contains: searchBlockNo.trim(),
+    draw_no_contains: searchDrawingNo.trim(),
+    joint_no_contains: searchJointNo.trim(),
+    inspection_category_contains: searchInspectionCategory.trim(),
+    fit_up_report_no_contains: searchFitUpReportNo.trim(),
+    final_report_no_contains: searchFinalReportNo.trim(),
+  }, 300);
 
   const [formData, setFormData] = useState({
     draw_no: '',
@@ -104,6 +116,27 @@ const MasterJointList: React.FC = () => {
         ndt_sync_status: item.ndt_sync_status || ''
   });
 
+  const filterOptions = {
+    ...(debouncedFilters.block_no_contains ? { block_no_contains: debouncedFilters.block_no_contains } : {}),
+    ...(debouncedFilters.draw_no_contains ? { draw_no_contains: debouncedFilters.draw_no_contains } : {}),
+    ...(debouncedFilters.joint_no_contains ? { joint_no_contains: debouncedFilters.joint_no_contains } : {}),
+    ...(debouncedFilters.inspection_category_contains ? { inspection_category_contains: debouncedFilters.inspection_category_contains } : {}),
+    ...(debouncedFilters.fit_up_report_no_contains ? { fit_up_report_no_contains: debouncedFilters.fit_up_report_no_contains } : {}),
+    ...(debouncedFilters.final_report_no_contains ? { final_report_no_contains: debouncedFilters.final_report_no_contains } : {}),
+  };
+
+  useEffect(() => {
+    setPage(0);
+  }, [
+    selectedProject?.id,
+    debouncedFilters.block_no_contains,
+    debouncedFilters.draw_no_contains,
+    debouncedFilters.joint_no_contains,
+    debouncedFilters.inspection_category_contains,
+    debouncedFilters.fit_up_report_no_contains,
+    debouncedFilters.final_report_no_contains,
+  ]);
+
   const {
     data: jointRows,
     loading,
@@ -113,14 +146,35 @@ const MasterJointList: React.FC = () => {
     async () => {
       if (!selectedProject) return [];
       const structureData = await ApiService.getStructureMasterJointList(
-        selectedProject.id
+        selectedProject.id,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          skip: page * rowsPerPage,
+          limit: rowsPerPage,
+          ...filterOptions,
+        }
       );
       return structureData.map(mapJoint);
     },
-    [selectedProject?.id],
+    [
+      selectedProject?.id,
+      page,
+      rowsPerPage,
+      debouncedFilters.block_no_contains,
+      debouncedFilters.draw_no_contains,
+      debouncedFilters.joint_no_contains,
+      debouncedFilters.inspection_category_contains,
+      debouncedFilters.fit_up_report_no_contains,
+      debouncedFilters.final_report_no_contains,
+    ],
     { enabled: Boolean(selectedProject), initialData: [] }
   );
-  const joints = useMemo(() => jointRows ?? [], [jointRows]);
+  const joints = jointRows ?? [];
+  const hasNextPage = joints.length === rowsPerPage;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -299,7 +353,32 @@ const MasterJointList: React.FC = () => {
     }
   };
 
-  const downloadRecords = () => {
+  const downloadRecords = async () => {
+    if (!selectedProject) return;
+    let exportJoints = joints;
+    try {
+      const allRaw: any[] = [];
+      let skip = 0;
+      const pageSize = 1000;
+      while (true) {
+        const chunk = await ApiService.getStructureMasterJointList(
+          selectedProject.id,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { skip, limit: pageSize, ...filterOptions }
+        );
+        allRaw.push(...chunk);
+        if (chunk.length < pageSize) break;
+        skip += pageSize;
+      }
+      exportJoints = allRaw.map(mapJoint);
+    } catch (error: any) {
+      setMessage(error?.response?.data?.detail || 'Failed to download master joint list');
+      return;
+    }
     // Download ALL columns that match the table display
     const baseHeaders = [
       'Block no',
@@ -341,7 +420,7 @@ const MasterJointList: React.FC = () => {
 
     const headers = isAdmin() ? [...baseHeaders, ...adminHeaders] : baseHeaders;
     
-    const rows = joints.map(j => {
+    const rows = exportJoints.map(j => {
       const baseRow = [
         j.block_no || '',
         j.draw_no || '',
@@ -399,29 +478,8 @@ const MasterJointList: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  const filteredJoints = useMemo(() => {
-    return joints.filter(joint => {
-      if (searchBlockNo && !joint.block_no?.toLowerCase().includes(searchBlockNo.toLowerCase())) {
-        return false;
-      }
-      if (searchDrawingNo && !joint.draw_no?.toLowerCase().includes(searchDrawingNo.toLowerCase())) {
-        return false;
-      }
-      if (searchJointNo && !joint.joint_no?.toLowerCase().includes(searchJointNo.toLowerCase())) {
-        return false;
-      }
-      if (searchInspectionCategory && !joint.inspection_category?.toLowerCase().includes(searchInspectionCategory.toLowerCase())) {
-        return false;
-      }
-      if (searchFitUpReportNo && !joint.fit_up_report_no?.toLowerCase().includes(searchFitUpReportNo.toLowerCase())) {
-        return false;
-      }
-      if (searchFinalReportNo && !joint.final_report_no?.toLowerCase().includes(searchFinalReportNo.toLowerCase())) {
-        return false;
-      }
-      return true;
-    });
-  }, [joints, searchBlockNo, searchDrawingNo, searchJointNo, searchInspectionCategory, searchFitUpReportNo, searchFinalReportNo]);
+  // Server-side filters/pagination are applied by the API.
+  const filteredJoints = joints;
 
   const columns: Column[] = [
     { field: 'block_no', headerName: 'Block No', width: 140, editable: true },
@@ -704,6 +762,17 @@ const MasterJointList: React.FC = () => {
           maxHeight={600}
           selectedIds={selectedJointIds}
           onSelectionChange={setSelectedJointIds}
+          serverPagination={{
+            page,
+            rowsPerPage,
+            hasNext: hasNextPage,
+            onPageChange: setPage,
+            onRowsPerPageChange: (nextRowsPerPage) => {
+              setRowsPerPage(nextRowsPerPage);
+              setPage(0);
+            },
+            rowsPerPageOptions: [25, 50, 100, 200],
+          }}
         />
       </Paper>
 

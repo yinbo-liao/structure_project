@@ -1,10 +1,43 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Container, Typography, Box, Button, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Chip, IconButton, CircularProgress, Grid, Dialog, DialogTitle, DialogContent, DialogActions, TextField, MenuItem, FormControl, InputLabel, Select, Checkbox, Autocomplete, ListItemText } from '@mui/material';
-import { Add, Edit, Delete, Search, Clear, Download } from '@mui/icons-material';
+import React, { useState, useEffect } from 'react';
+import {
+  Container,
+  Typography,
+  Box,
+  Button,
+  Paper,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TablePagination,
+  Chip,
+  IconButton,
+  CircularProgress,
+  Alert,
+  Card,
+  CardContent,
+  Grid,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  TextField,
+  MenuItem,
+  FormControl,
+  InputLabel,
+  Select,
+  Checkbox,
+  Autocomplete,
+  ListItemText
+} from '@mui/material';
+import { Refresh, Add, Edit, Delete, Search, Clear, Download, Save, Close } from '@mui/icons-material';
 import { useAuth } from '../../contexts/AuthContext';
 import ApiService from '../../services/api';
 import { FinalInspection as FinalInspectionType, FitUpInspection } from '../../types';
 import { ErrorState } from '../Common/AsyncState';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { downloadCsv } from '../../utils/csv';
 
 // Define a structure-specific type extending the base type
@@ -28,7 +61,10 @@ const StructureFinalInspection: React.FC = () => {
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState<StructureFinalInspectionType | null>(null);
-  
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(50);
+  const [totalCount, setTotalCount] = useState(0);
+
   // Form Data - REMOVED pipe_dia field as it doesn't exist in backend model
   const [formData, setFormData] = useState<NewStructureFinalInspection>({
     fitup_id: 0,
@@ -177,14 +213,51 @@ const StructureFinalInspection: React.FC = () => {
     );
   };
 
-  const fetchFinalRecords = useCallback(async () => {
+  const applyFitupJoint = (fitupId: number) => {
+    const fu = fitupRecords.find(j => j.id === fitupId);
+    if (!fu) return;
+    
+    setFormData({
+      ...formData,
+      fitup_id: fu.id,
+      structure_category: fu.structure_category || '',
+      page_no: fu.page_no || '',
+      drawing_rev: fu.drawing_rev || '',
+      draw_no: fu.draw_no || '',
+      joint_no: fu.joint_no || '',
+      block_no: fu.block_no || '',
+      weld_type: fu.weld_type || '',
+      weld_length: fu.weld_length || 0,
+      inspection_category: fu.inspection_category || 'type-I'
+    });
+  };
+
+  const debouncedSearch = useDebouncedValue(search, 300);
+
+  const fetchFinalRecords = async () => {
     if (!selectedProject) return;
+    if (loading === false && records.length === 0) {
+      // no-op: initial load is triggered by the effect below
+    }
     
     setLoading(true);
     setError(null);
     try {
-      const data = await ApiService.getStructureFinalInspections(selectedProject!.id);
-      setRecords(data);
+      const pageOptions: Record<string, any> = {
+        skip: page * rowsPerPage,
+        limit: rowsPerPage,
+      };
+      if (debouncedSearch.structure_category.trim()) pageOptions.structure_category = debouncedSearch.structure_category.trim();
+      if (debouncedSearch.draw_no.trim()) pageOptions.draw_no = debouncedSearch.draw_no.trim();
+      if (debouncedSearch.joint_no.trim()) pageOptions.joint_no = debouncedSearch.joint_no.trim();
+      if (debouncedSearch.final_report_no.trim()) pageOptions.final_report_no = debouncedSearch.final_report_no.trim();
+      if (debouncedSearch.final_result) pageOptions.final_result = debouncedSearch.final_result;
+      const pageData = await ApiService.getStructureFinalInspectionsPage(
+        selectedProject!.id,
+        pageOptions,
+      );
+      setRecords(pageData.data);
+      setTotalCount(pageData.total);
       try {
         const opts = await ApiService.getStructureFinalFilters(selectedProject!.id);
         // Backend correctly returns structure fields
@@ -202,7 +275,7 @@ const StructureFinalInspection: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedProject]);
+  };
 
   const loadPendingFitups = async () => {
     if (!selectedProject) return;
@@ -232,7 +305,6 @@ const StructureFinalInspection: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchFinalRecords();
     const loadFitups = async () => {
       if (!selectedProject) return;
       try {
@@ -257,7 +329,32 @@ const StructureFinalInspection: React.FC = () => {
       } catch {}
     };
     loadWelders();
-  }, [selectedProject, fetchFinalRecords]);
+  }, [selectedProject]);
+
+  useEffect(() => {
+    setPage(0);
+  }, [
+    selectedProject?.id,
+    debouncedSearch.structure_category,
+    debouncedSearch.draw_no,
+    debouncedSearch.joint_no,
+    debouncedSearch.final_report_no,
+    debouncedSearch.final_result,
+  ]);
+
+  useEffect(() => {
+    if (selectedProject) fetchFinalRecords();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    selectedProject?.id,
+    page,
+    rowsPerPage,
+    debouncedSearch.structure_category,
+    debouncedSearch.draw_no,
+    debouncedSearch.joint_no,
+    debouncedSearch.final_report_no,
+    debouncedSearch.final_result,
+  ]);
 
   // Auto-lookup from Master Joint List based on Block No + Joint No
   useEffect(() => {
@@ -505,25 +602,9 @@ const StructureFinalInspection: React.FC = () => {
     }
   };
 
-  const filteredRecords = records.filter(r => {
-    const cat = (r.structure_category || '').trim();
-    const draw = (r.draw_no || '').trim();
-    const joint = (r.joint_no || '').trim();
-    const rep = (r.final_report_no || '').trim();
-    const res = (r.final_result || '').trim().toLowerCase();
-    
-    const qcat = search.structure_category.trim();
-    const qdraw = search.draw_no.trim();
-    const qj = search.joint_no.trim();
-    const qr = search.final_report_no.trim();
-    const qres = search.final_result.trim().toLowerCase();
-    
-    return (!qcat || cat === qcat) && 
-           (!qdraw || draw === qdraw) &&
-           (!qj || joint.includes(qj)) &&
-           (!qr || rep.includes(qr)) && 
-           (!qres || res === qres);
-  });
+  // Filtering and pagination are performed by the server; `records` is the
+  // current page. Keep the alias for the existing table/export/selection code.
+  const filteredRecords = records;
 
   const downloadCSV = () => {
     const headers = [
@@ -753,6 +834,19 @@ const StructureFinalInspection: React.FC = () => {
           </TableBody>
         </Table>
       </TableContainer>
+      <TablePagination
+        component="div"
+        count={totalCount}
+        page={page}
+        rowsPerPage={rowsPerPage}
+        onPageChange={(_, newPage) => setPage(newPage)}
+        onRowsPerPageChange={(event) => {
+          setRowsPerPage(parseInt(event.target.value, 10));
+          setPage(0);
+        }}
+        rowsPerPageOptions={[25, 50, 100, 200]}
+        aria-label="Final inspection pagination"
+      />
 
       {/* Add Dialog */}
       <Dialog open={addDialogOpen} onClose={() => setAddDialogOpen(false)} maxWidth="md" fullWidth>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Container, Typography, Box, Paper, Grid, TextField, Button,
   FormControl, InputLabel, Select, MenuItem, Chip, Alert,
@@ -8,6 +8,7 @@ import {
 import Upload from '@mui/icons-material/Upload';
 import { useAuth } from '../../contexts/AuthContext';
 import { ErrorState, LoadingState } from '../Common/AsyncState';
+import ServerPager from '../Common/ServerPager';
 import { useAsyncData } from '../../hooks/useAsyncData';
 import ApiService from '../../services/api';
 
@@ -48,6 +49,8 @@ const WelderRegister: React.FC = () => {
     status: 'active' 
   });
   const [tabValue, setTabValue] = useState(0);
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(50);
   const [editOpen, setEditOpen] = useState(false);
   const [editItem, setEditItem] = useState<any>(null);
   const [editForm, setEditForm] = useState<any>({});
@@ -76,6 +79,18 @@ const WelderRegister: React.FC = () => {
     }
   };
 
+  const tabFilters = tabValue === 1
+    ? { status: 'active' }
+    : tabValue === 2
+      ? { qualification: 'pipe' }
+      : tabValue === 3
+        ? { qualification: 'structure' }
+        : {};
+
+  useEffect(() => {
+    setPage(0);
+  }, [selectedProject?.id, tabValue]);
+
   const {
     data: welderRows,
     loading,
@@ -84,12 +99,17 @@ const WelderRegister: React.FC = () => {
   } = useAsyncData<any[]>(
     () =>
       selectedProject
-        ? ApiService.getWelderRegister(selectedProject.id)
+        ? ApiService.getWelderRegister(selectedProject.id, {
+            skip: page * rowsPerPage,
+            limit: rowsPerPage,
+            ...tabFilters,
+          })
         : Promise.resolve([]),
-    [selectedProject?.id],
+    [selectedProject?.id, page, rowsPerPage, tabValue],
     { enabled: Boolean(selectedProject), initialData: [] }
   );
   const items = welderRows ?? [];
+  const hasNextPage = items.length === rowsPerPage;
 
   const getErrorMessage = (error: any, fallback: string) => {
     const detail = error?.response?.data?.detail;
@@ -205,10 +225,6 @@ const WelderRegister: React.FC = () => {
     }
   };
 
-  const activeWelders = items.filter(item => item.status === 'active');
-  const pipeWelders = items.filter(item => item.qualification?.toLowerCase() === 'pipe');
-  const structureWelders = items.filter(item => item.qualification?.toLowerCase() === 'structure');
-
   // Duplicate check keyed on welder no + process + position (same rule as the backend).
   const normalizeKeyPart = (value: any) => {
     const raw = Array.isArray(value) ? value.join(',') : value;
@@ -229,7 +245,7 @@ const WelderRegister: React.FC = () => {
         <Typography variant="h4">{isStructureProject ? 'Structure Welder Register' : 'Pipe Welder Register'}</Typography>
         <Stack direction="row" spacing={2} alignItems="center">
           <Typography variant="subtitle1" color="text.secondary">
-            Total: {items.length} Welders
+            Page {page + 1}: {items.length} Welders
           </Typography>
           {isAdmin() && (
             <Button
@@ -237,11 +253,11 @@ const WelderRegister: React.FC = () => {
               startIcon={<Upload />}
               component="label"
               disabled={uploading || !selectedProject}
+              aria-label="Upload welder CSV or Excel"
             >
               {uploading ? 'Uploading…' : 'Upload CSV/XLSX'}
               <input
                 hidden
-                aria-label="Upload welder CSV or Excel"
                 type="file"
                 accept=".csv,.xlsx,.xls"
                 onChange={async (e) => {
@@ -421,10 +437,10 @@ const WelderRegister: React.FC = () => {
       <Paper sx={{ width: '100%' }}>
         <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
           <Tabs value={tabValue} onChange={(e, newValue) => setTabValue(newValue)}>
-            <Tab label={`All Welders (${items.length})`} />
-            <Tab label={`Active (${activeWelders.length})`} />
-            <Tab label={`Pipe (${pipeWelders.length})`} />
-            <Tab label={`Structure (${structureWelders.length})`} />
+            <Tab label="All Welders" />
+            <Tab label="Active" />
+            <Tab label="Pipe" />
+            <Tab label="Structure" />
           </Tabs>
         </Box>
 
@@ -517,7 +533,7 @@ const WelderRegister: React.FC = () => {
         </TabPanel>
 
         <TabPanel value={tabValue} index={1}>
-          {activeWelders.length === 0 ? (
+          {items.length === 0 ? (
             <Box sx={{ textAlign: 'center', py: 4 }}>
               <Typography variant="h6" color="text.secondary">
                 No active welders found
@@ -539,7 +555,7 @@ const WelderRegister: React.FC = () => {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {activeWelders.map((item) => (
+                {items.map((item) => (
                   <TableRow key={item.id} hover>
                     <TableCell>
                       <Typography variant="body2" fontWeight="bold">
@@ -589,7 +605,7 @@ const WelderRegister: React.FC = () => {
         </TabPanel>
 
         <TabPanel value={tabValue} index={2}>
-          {pipeWelders.length === 0 ? (
+          {items.length === 0 ? (
             <Box sx={{ textAlign: 'center', py: 4 }}>
               <Typography variant="h6" color="text.secondary">
                 No pipe welders found
@@ -611,7 +627,7 @@ const WelderRegister: React.FC = () => {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {pipeWelders.map((item) => (
+                {items.map((item) => (
                   <TableRow key={item.id} hover>
                     <TableCell>
                       <Typography variant="body2" fontWeight="bold">
@@ -665,7 +681,7 @@ const WelderRegister: React.FC = () => {
         </TabPanel>
 
         <TabPanel value={tabValue} index={3}>
-          {structureWelders.length === 0 ? (
+          {items.length === 0 ? (
             <Box sx={{ textAlign: 'center', py: 4 }}>
               <Typography variant="h6" color="text.secondary">
                 No structure welders found
@@ -687,7 +703,7 @@ const WelderRegister: React.FC = () => {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {structureWelders.map((item) => (
+                {items.map((item) => (
                   <TableRow key={item.id} hover>
                     <TableCell>
                       <Typography variant="body2" fontWeight="bold">
@@ -739,6 +755,17 @@ const WelderRegister: React.FC = () => {
             </Table>
           )}
         </TabPanel>
+
+        <ServerPager
+          page={page}
+          rowsPerPage={rowsPerPage}
+          hasNext={hasNextPage}
+          onPageChange={setPage}
+          onRowsPerPageChange={(nextRowsPerPage) => {
+            setRowsPerPage(nextRowsPerPage);
+            setPage(0);
+          }}
+        />
       </Paper>
 
       {/* Edit Dialog */}

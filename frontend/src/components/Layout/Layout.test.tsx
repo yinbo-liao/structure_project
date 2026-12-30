@@ -4,7 +4,6 @@ import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import Layout from './Layout';
 import ApiService from '../../services/api';
-import { useAuth } from '../../contexts/AuthContext';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -17,6 +16,7 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
+import { useAuth } from '../../contexts/AuthContext';
 
 const selectedProject = { id: 1, name: 'Test Project', code: 'TP001' };
 const user = {

@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 
 from app.models import User
+from app.rate_limit import limiter as rate_limiter
 from app.routes.auth import _login_attempts
 
 
@@ -12,6 +13,7 @@ def _login(client, email, password):
 def _reset_ip_limiter():
     # The per-IP limiter is 5 attempts/minute; the lockout tests need more.
     _login_attempts.clear()
+    rate_limiter.reset()
 
 
 def _user_row(db_session, email):

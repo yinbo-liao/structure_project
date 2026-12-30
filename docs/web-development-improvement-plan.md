@@ -16,7 +16,11 @@
 
 As of Phase 0 there is a 55% coverage floor. As of Phase 1 there is an Alembic
 migration history, a PostgreSQL migration CI job, and OpenAPI contract tests.
-There is still no E2E suite or load test.
+As of 2026-12-29 the backend has **205 tests**, 68.28% coverage, an offline
+AI/RAG evaluation gate, seeded CI Playwright E2E, API performance smoke, bundle-budget and
+PostgreSQL EXPLAIN/load gates; UI server pagination covers Material Register, Master Joint
+List, WPS Register and Welder Register, and durable Idempotency-Key replay covers uploads
+and NDT sync flows.
 
 ## 2. Findings
 
@@ -215,7 +219,89 @@ A CI `e2e` job is deliberately not added yet: it needs a deterministic fixture
 (shipped SQLite seed or a provisioning script) plus a Playwright browser cache;
 the specs and config are ready for it.
 
-## 10. Non-goals
+## 10. Phase 4 RAG/security/reliability execution log (2026-12-29)
+
+Delivered through the DSH `qa-engineering-suite` v0.3.0 (installed under
+`.dsh/skills/qa-engineering-suite`, source in `dsh-plugins/`) plus backend/CI
+changes. Full `qa_gate.py --profile full --run` passes; RAG profile strict passes.
+
+| Item | Change | Verification |
+|---|---|---|
+| 0.1 Skill adoption | Installed `qa-engineering-suite` v0.3.0 into `.dsh/skills`; rebuilt zip (21 entries, POSIX 0755 `.sh`). | `build_dsh_plugin.py --install .`; `qa_gate --profile full --run` pass. |
+| 0.2 CI RAG/eval gate | `.github/workflows/deploy.yml` now runs the RAG/memory/eval test subset and `scripts/ai_eval.py --mode fake`. | Local equivalent passes (63/63 cases); workflow step present. |
+| 0.3 Production mock guard | Production startup rejects `AI_ALLOW_MOCK` true/unset; both compose files set `false` and expose DeepSeek env in deploy compose. | `test_security_startup.py` new tests; fail-fast test; config validation. |
+| 1.1 Authz migration | Verified all project-scoped routes use `ensure_project_access`/`user_can_access_project`; added identical-identifier cross-project RAG isolation test. | `tests/test_authorization.py`, `tests/test_rag_service.py`. |
+| 1.2 Reliability | Request-id middleware + request logging; `/health/live` + `/health/ready` (503 when DB down); shutdown disposes engine; bounded retry backoff now uses equal jitter for assistant + legacy AI calls. | New `tests/test_reliability.py`; `tests/test_ai_and_infra.py`. |
+| 1.3 Prompt-injection boundary | Retrieved context JSON escapes `<`/`>` as `\u003c`/`\u003e` (assistant) and legacy context escapes HTML delimiters so records cannot close `<project_data>`. | `test_retrieved_content_cannot_break_project_data_delimiters`, `test_legacy_context_delimiters_are_escaped`. |
+| 1.4 RAG memory eval | Golden set 5 → 63 cases (retrieval sources/answer points, data-quality scans, metrics, fallback, ACL `must_not_contain` fixtures, prompt-injection corpus, multi-turn memory). Added recall@k/precision/citation accuracy/faithfulness/prompt-injection/leakage metrics + thresholds; response exposes `retrieval`; `ai_eval.py` fails on thresholds. | `scripts/ai_eval.py --mode fake`: 63 passed, recall@k=1.0, citation_accuracy=1.0, faithfulness=1.0, prompt_injection_pass_rate=1.0, cross_tenant_leakage=0. |
+| 1.5 Readiness | `rag_eval_readiness.py --strict` reports 0 high-priority gaps (only medium: CI Playwright, Phase 2). | `qa_gate --profile rag --run` pass; report `artifacts/qa/quality-gate-report.html` PASS. |
+
+**Remaining:** CI Playwright E2E with a seeded stack; load/performance budgets
+(k6/Locust, Web Vitals, server pagination); durable DB-backed idempotency keys
+for retryable writes; optional hybrid/pgvector retrieval experiment evaluated
+against the 63-case baseline.
+
+## 11. Phase 2+ execution log (2026-12-29)
+
+| Item | Change | Verification |
+|---|---|---|
+| 2.1 Durable idempotency | New `idempotency_records` model + Alembic migration `e4f5a6b7c8d9`; `app/idempotency.py` reserves (user, method, path, key), replays completed responses, returns 409 on payload mismatch/in-flight, 422 on invalid key, and releases reservations on handler failure. Wired to `POST /api/v1/ai/assistant/chat` via optional `Idempotency-Key` header (TTL `IDEMPOTENCY_TTL_HOURS`, default 24h). | `tests/test_idempotency.py` (replay without duplicate rows, conflict, invalid keys, per-user scope, TTL expiry, failed-handler retry); `tests/test_migrations.py` upgrade/check/downgrade pass. |
+| 2.2 Seeded E2E CI | `backend/scripts/seed_e2e.py` (SQLite-only, refuses production-like paths, idempotent project/user, optional `--bulk`), `frontend/scripts/serve_build.py` (SPA fallback, no Node deps), new CI `e2e` job (Python 3.11 + Node 18, production build with `REACT_APP_API_URL`, temp SQLite, seeded account, Playwright Chromium, artifact upload); `deploy` now depends on `e2e`/`perf`. | Local seeded production-build run: **5/5 Playwright tests pass** (login 3 + authenticated flow 2). |
+| 2.3 Auth hydration bug | Found by the authenticated E2E: full reload bounced to `/projects` because `AuthContext.initializeAuth` did not hydrate `selectedProject` before `loading=false`, and the effect crashed on missing `assigned_projects`. Fixed init hydration + null-safe effect; `/login` and `/verify-token` now return compact `assigned_projects`. | `tests/test_auth_identity.py`; Playwright reload-persistence spec passes. |
+| 2.4 Bundle budget | `frontend/scripts/check_bundle.js` + `npm run perf:budget` enforces main JS ≤200 KB, initial entrypoints ≤250 KB, all JS ≤350 KB (gzip); wired into CI `build-and-test` and `qa_gate --profile full`. Baseline: 161.7 / 162.2 / 274.9 KB. | Local `npm run perf:budget` PASS; report `artifacts/qa/bundle-report.json`. |
+| 2.5 API performance smoke | `backend/scripts/perf_smoke.py` logs in, warms up, measures p50/p95/p99 for health/projects/master-joint/material/data-quality/assistant endpoints, enforces p95 budgets, writes `artifacts/qa/perf-report.json`; new CI `perf` job seeds 200 bulk rows and runs 10 iterations. | Local PASS: health p95 5.9 ms, lists 13–22 ms, assistant 110.6 ms (budgets 150–2500 ms); see `docs/performance-baseline.md`. |
+| 2.6 Hybrid retrieval decision | Baseline lexical BM25 scores recall@k=1.0/faithfulness=1.0 on 63 golden cases; deferred pgvector/hybrid with explicit experiment criteria. | Documented in `docs/performance-baseline.md`; no new dependency/migration. |
+
+**Remaining:** authenticated Playwright coverage can be extended to the AI assistant and
+permission-denied states; PostgreSQL `EXPLAIN (ANALYZE)`/`pg_stat_statements` and a
+k6/Locust load test are still needed for DB/large-scale budgets; UI server pagination for
+screens other than MaterialRegister remains Phase 3 UX.
+
+## 12. Phase 2+ follow-up execution log (2026-12-29, part 2)
+
+| Item | Change | Verification |
+|---|---|---|
+| 12.1 E2E coverage | Added `ai-assistant.spec.ts` (deterministic typo-scan answer + findings + fallback notice), `permissions.spec.ts` (visitor read-only banner, no admin nav, `/user-management` redirects), `pagination.spec.ts` (server page 2 + debounced server search). Seed now creates visitor account + a WPS/welder typo; management routes wrapped in `AdminRoute`; login rate limit configurable (`LOGIN_RATE_LIMIT`, default 5) and raised for E2E. | **8/8 Playwright specs pass** locally against production build + `--bulk 60` seeded SQLite; CI e2e uses bulk seed + visitor env. |
+| 12.2 PostgreSQL perf | Added migration `f5a6b7c8d9e0` with nine `(project_id, id)` indexes; `ORDER BY id` on list endpoints; `scripts/postgres_explain.py` (required-index check, execution budgets, no seq scan on page/lookup queries); `scripts/load_test.py` (concurrent mixed workload, zero errors, concurrent p95 budgets); CI `postgres-perf` job with Postgres 16; `seed_e2e.py --allow-postgres-test` safety guard. Fixed SQLAlchemy 2.1 bare-Postgres URL binding to `psycopg2` in `database.py`. | Local temporary PostgreSQL 18: migration + seed 2,000 bulk rows; EXPLAIN **PASS** (0.07–0.51 ms, no seq scans); load **PASS** (4 workers/100 requests, 32.6 req/s, max p95 439 ms). Reports under `artifacts/qa/`. |
+| 12.3 UI server pagination | Shared `useDebouncedValue` + `ServerPager`; `EditableTable.serverPagination`; server-side pagination/filtering on Material Register, Master Joint List, WPS Register, and Welder Register; backend filters (`piece_mark_no`, `material_type`, `heat_no`, `inspection_status`, `*_contains`, `job_trade`, `qualification`, `status`); master-joint export now pages through all matching records. Fixed response schema to accept legacy `inspected` material status. | `tests/test_list_filters.py` (filters/order/pagination/legacy status); frontend `tsc --noEmit` + production build clean; pagination E2E passes. |
+| 12.4 Idempotency on write flows | `@idempotent_route` file-content hashing wired to master-joint, material, WPS, and welder uploads; NDT sync joint/project/all (+ aliases) use `execute_idempotent`; fixed `/ndt-sync/sync/all` route shadowing by `/sync/{project_id}`. | `tests/test_idempotency_flows.py` (8 tests: upload replay/conflict/invalid key/failure release; NDT replay/conflict/permission/all); existing upload and idempotency suites pass. |
+
+**Remaining:** extend server pagination to NDTStatus/fitup/final/requests (merged endpoints);
+add PostgreSQL `pg_stat_statements`/production-size load testing; extend idempotency to
+remaining JSON/NDT write routes and upload flows outside the registers; CI `frontend-unit`
+still requires Node 18–20.
+
+## 13. v0.6 pluginization execution log (2026-12-30)
+
+| Item | Change | Verification |
+|---|---|---|
+| 13.1 Real DSH Cordis plugin | Added `dsh-plugins/dsh-qa-engineering-suite` (`package.json`, `cordis.patch.yml`, TypeScript `src/`, built `lib/`, embedded `skill/`, docs, `checksums.json`). It injects `tools`/`systemPrompt`, optionally injects `skills`, registers the embedded `qa-engineering-suite` skill + prompt section + five deterministic tools (`qa_stack_snapshot`, `qa_gate_plan`, `qa_profile_review`, `qa_evidence_read`, `qa_report_render`). | 15 stub tests pass (`node --import ./tests/support/stub-register.mjs --test ...`); real integration test with Cordis + dsh-tools + dsh-system-prompt + dsh-skill passes (skill listed/loaded, tools execute). |
+| 13.2 Project profile + adapters | Added `scripts/qa_profile.py`, `.qa-suite.yml` (JSON-compatible YAML), `qa_gate.py --init/--doctor/--profile-file`, adapter detection (`fastapi-react`, `fastapi`, `django`, `express`, `next`, `vue`, `generic`), token placeholders, per-check `when`/flag conditions, JSON schemas (`schemas/`), and `references/project-profile.md`. | 12 Python self-tests pass; repo `.qa-suite.yml` doctor OK (fastapi-react); full gate profile runs with the same expected checks. |
+| 13.3 Evidence policy + safety defaults | Evidence reports now carry `schemaVersion: qa-evidence-v1`, profile source/hash, git commit/dirty, per-check dimension/timing, SHA-256 log hashes; `render_report.py` and `qa_evidence_read` enforce required dimensions (missing → CONDITIONAL, failing → FAIL). Gate uses minimal environment allowlist, expanded redaction (including echoed commands), 200k-char log cap, per-check timeout; deterministic zip + `.sha256` and `.gitattributes` LF pinning. | Python tests cover redaction, env inheritance denial, dry-run, hashed logs, required-dimension CONDITIONAL/FAIL/PASS; deterministic rebuild verified. |
+| 13.4 Plugin CI/self-tests | Added `qa-plugin-tests` CI job (Python self-tests, Node 24 stub tests, deterministic `build_dsh_plugin.py` rebuild + `git diff --exit-code` drift check); `deploy` now depends on it. Updated skill/plugin READMEs and scripts version to 0.6.0. | Local equivalent commands pass; CI job added to `.github/workflows/deploy.yml`. |
+
+**Remaining for v0.7+:** sandbox/containerized gate execution and signed evidence provenance;
+broader adapter test coverage on real Django/Express/Next/Vue samples; Lighthouse/axe/visual
+regression, k6/Locust production-size load and `pg_stat_statements`; SAST/DAST/SBOM/image scans;
+Redis-backed distributed rate limits; live/opt-in RAG evaluation, long-session memory and online
+feedback loop; NDTStatus/fitup/final merged-screen server pagination; idempotency race tests.
+
+## 14. v0.7 task-verification and evidence-integrity log (2026-12-30)
+
+| Item | Change | Verification |
+|---|---|---|
+| 14.1 Task/Team Relay verifier | Added `scripts/qa_task_verify.py` (parses `.teamrelay/tasks/*.md` or `task-inputs/*-{spec,acceptance,checks,scope}`; dry-run default; runs task checks without a shell and rejects unquoted pipes/redirects/multi-command lines as manual/CONDITIONAL; enforces changed-file write scope **after** checks run; emits `qa-task-evidence-v1` + relay-report-shaped JSON; acceptance criteria stay coordinator sign-off). Added `schemas/qa-task-evidence.schema.json`, `references/task-verification.md`. | Python self-tests cover dry-run/run/scope violation/task-inputs/manual check/parser; actual `SEC-002` and `T-001` dry-runs parse expected checks/scope. |
+| 14.2 Self-contained evidence | Added `scripts/qa_evidence.py` + `scripts/assemble_evidence.py`: merge perf/load/explain artifact checks with source SHA-256/timestamps; invalid artifacts become failed checks; `render_report.py` uses the shared merge and writes `artifacts/qa/merged-evidence.json`. Cordis `qa_evidence_read`/`qa_report_render` now match `render_report.py` when fed merged evidence. | Python tests cover artifact hashing/invalid artifact/assemble/render merged output; plugin evaluation of merged evidence returns `PASS` with all required dimensions. |
+| 14.3 Cordis plugin + host facts | Plugin v0.7.0 adds `qa_task_review` (caller-supplied acceptance/checks/scope/changed files/evidence review), host-fact-aware `qa_gate_plan` (`node_major`, `available_paths`, `available_commands`), prompt/readme/docs updates; `check_stack.py` version drift fixed to 0.7.0. | 17 stub tests + real Cordis/dsh-skill integration test pass; 21 Python self-tests pass. |
+| 14.4 Project task templates | Added `templates/checks/structure-project-checks.md` (authz matrix, query-count, upload hardening, HTTP headers, nginx TLS, CSRF, idempotency race, axe E2E, backup drill examples) and `templates/scripts/check_http_headers.py` (stdlib read-only CSP/headers checker). | Header policy unit test; templates validated by plugin model test. |
+| 14.5 Task-ID metadata + CI | `qa_gate.py --task-id <ID>` records task ids in evidence (validated); `qa-plugin-tests` CI remains Python self-tests + Node 24 stub tests + deterministic rebuild drift check. Added staged app upgrade plan `docs/structure-project-upgrade-plan.md` before product action. | Local full gate + deterministic rebuild drift verified; no product code changed for the upgrade plan. |
+
+**Remaining for v0.8+:** containerized/sandboxed gate execution and signed evidence provenance;
+live/opt-in RAG evaluation and production-size load; DAST/SBOM/image scans; Redis distributed
+limits; merged-screen pagination and idempotency concurrency tests; automatic Team Relay ledger
+state updates (intentionally out of scope for the read-only verifier).
+
+## 15. Non-goals
 
 - No framework migration (CRA → Vite, MUI → another system) in these phases.
 - No change to the inspection domain model or workflow.

@@ -53,11 +53,51 @@ npm run e2e                # adds the login → project → inspection screens f
 | Variable | Default | Purpose |
 |---|---|---|
 | `E2E_BASE_URL` | `http://localhost:5000` | Origin the specs drive |
-| `E2E_EMAIL` / `E2E_PASSWORD` | unset | Credentials for the authenticated flow; unset ⇒ that spec is skipped |
+| `E2E_EMAIL` / `E2E_PASSWORD` | unset | Admin credentials for the authenticated flows; unset ⇒ those specs are skipped |
+| `E2E_VISITOR_EMAIL` / `E2E_VISITOR_PASSWORD` | unset | Visitor credentials for `permissions.spec.ts`; unset ⇒ that spec is skipped |
 
 The account needs at least one **structure** project. Screens are asserted by
 their `h1` heading and by the absence of the shared error alert, so a failing
 API call fails the run.
+
+### Seeded production-build stack (CI/local)
+
+```powershell
+# backend (one shell)
+$env:DB_TYPE="sqlite"; $env:SQLITE_PATH="$env:TEMP\mpdms-e2e.db"
+$env:ALLOWED_HOSTS="127.0.0.1,localhost,testserver"
+$env:ALLOW_ORIGINS="http://127.0.0.1:5000,http://localhost:5000"
+$env:DEFAULT_ADMIN_PASSWORD="E2E-Admin-Seed-Pass-42!"
+$env:RUN_STARTUP_BOOTSTRAP="true"; $env:DEEPSEEK_API_KEY=""
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+# seed after the backend is ready (same SQLite path; --bulk 60 enables paging E2E):
+python scripts/seed_e2e.py --sqlite "$env:SQLITE_PATH" --bulk 60
+
+# frontend (production build served with SPA fallback):
+cd frontend
+$env:REACT_APP_API_URL="http://127.0.0.1:8000/api/v1"; npm run build
+python scripts/serve_build.py --dir build --host 127.0.0.1 --port 5000
+$env:E2E_EMAIL="e2e@example.test"; $env:E2E_PASSWORD="E2E-Pass-2026!"
+$env:E2E_BASE_URL="http://127.0.0.1:5000"; npx playwright test
+```
+
+CI's `e2e` job runs this sequence on a temp SQLite DB with `--bulk 60` (the default
+visitor is `e2e-visitor@example.test` / `E2E-Visitor-Pass-2026!`, admin is
+`e2e@example.test` / `E2E-Pass-2026!`) and uploads Playwright artifacts; `npm run perf:budget`
+checks bundle gzip budgets; the `perf` job runs `python backend/scripts/perf_smoke.py
+--iterations 10` against seeded bulk data (see [`performance-baseline.md`](performance-baseline.md)).
+
+PostgreSQL performance gates (local disposable test DB or CI `postgres-perf`):
+
+```powershell
+# after alembic upgrade head and seed_e2e.py --allow-postgres-test --bulk 2000
+python backend/scripts/load_test.py --base-url http://127.0.0.1:8000 --workers 4 --requests 100
+python backend/scripts/postgres_explain.py --database-url $env:DATABASE_URL
+```
+
+`seed_e2e.py --allow-postgres-test` refuses production-like URLs, non-local hosts, and
+database names without `test/e2e/perf/ci`; the EXPLAIN script is read-only and applies the
+same guard.
 
 ## Backend environment variables
 
@@ -85,7 +125,8 @@ API call fails the run.
 | `DB_POOL_TIMEOUT` | `30` | Pool checkout timeout |
 | `SQL_ECHO` | `false` | Log SQL statements |
 | `HOST` / `PORT` | `0.0.0.0` / `8000` | Used by the start scripts |
-| `REDIS_URL` | unset | Redis cache; falls back to in-memory |
+| `REDIS_URL` | unset | Redis cache + shared sliding-window rate limits/quotas; falls back lazily to in-memory when unreachable (retry every 30 s) |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | Comma-separated IPs/CIDRs trusted to set `X-Forwarded-For`; untrusted peers cannot spoof client IPs |
 | `ENABLE_HSTS` | `false` | Force HSTS header off-TLS |
 
 ### Bootstrap and auth
@@ -97,12 +138,35 @@ API call fails the run.
 | `TEST_LOGIN_BYPASS` | unset | Non-production only; auto-creates/returns an admin bypass user |
 | `METRICS_TOKEN` | unset | When set, `/metrics` requires `Authorization: Bearer <token>` instead of an admin JWT. Use a long random value for Prometheus scrapers. |
 | `AUTH_VERIFY_RATE_LIMIT` | `60` | Per-IP `/verify-token` requests per 60 s |
+| `LOGIN_RATE_LIMIT` / `LOGIN_RATE_WINDOW_SECONDS` | `5` / `60` | Per-IP `/login` + `/token` attempt window (E2E job raises this to 1000 because specs sign in separately) |
 | `AI_RATE_LIMIT` | `30` | Per-user `/ai/*` requests per 60 s |
 | `AI_ASSISTANT_RATE_LIMIT` | `30` | Per-user `/ai/assistant/*` requests per 60 s |
+| `IDEMPOTENCY_TTL_HOURS` | `24` | Replay window for durable `Idempotency-Key` records (`idempotency_records`) |
+| `SESSION_COOKIE_NAME` | `mpdms_session` | HttpOnly browser session cookie name (JWT) |
+| `CSRF_COOKIE_NAME` | `mpdms_csrf` | Readable double-submit CSRF cookie name (send `X-CSRF-Token` on cookie-authenticated mutations) |
+| `SESSION_COOKIE_SECURE` | auto (production/HTTPS) | Force `Secure` on session/CSRF cookies |
+| `SESSION_COOKIE_SAMESITE` | `lax` | `lax` or `strict` cookie SameSite policy |
+| `UPLOAD_MAX_BYTES` | `15728640` (15 MB) | Maximum upload size; larger files return `413` (alias `MAX_UPLOAD_BYTES`) |
+| `UPLOAD_MAX_ROWS` | `10000` | Maximum parsed rows per upload; larger files return `400` (alias `MAX_UPLOAD_ROWS`) |
+| `AUDIT_RETENTION_DAYS` | `365` | Retention window used by `backend/scripts/audit_logs_admin.py prune`; see [`audit-log-retention.md`](audit-log-retention.md) |
 
 Access tokens carry a `ver` claim tied to `users.token_version`; `POST
 /api/v1/logout`, password change, and admin password reset revoke every token
-for the account. See [`threat-model.md`](threat-model.md).
+for the account. Browser sessions use the HttpOnly `mpdms_session` cookie plus
+double-submit CSRF; explicit `Authorization: Bearer` remains supported for API
+clients/tests (see [`adr/0001-session-cookie-csrf.md`](adr/0001-session-cookie-csrf.md)).
+See [`threat-model.md`](threat-model.md).
+
+Behind nginx, forward client metadata and run Uvicorn with proxy headers
+explicitly, trusting only the proxy address/network:
+
+```powershell
+# nginx already sends X-Real-IP, X-Forwarded-For, X-Forwarded-Proto
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 `
+  --proxy-headers --forwarded-allow-ips "127.0.0.1"
+# Set TRUSTED_PROXIES to the same proxy IP/CIDR (e.g. Docker bridge subnet),
+# never "*", so client-supplied X-Forwarded-For values are ignored.
+```
 
 ### Database migrations
 
@@ -132,9 +196,32 @@ migrate the data manually first — do not stamp a divergent schema.
 | `DEEPSEEK_MODEL` | `deepseek-flash` | Model name |
 | `AI_ASSISTANT_ENABLED` | `true` | Feature switch |
 | `AI_ASSISTANT_RATE_LIMIT` | built-in | Requests per window per user |
-| `AI_ALLOW_MOCK` | `true` | Legacy `/ai/*` mock output; set `false` in production |
+| `AI_TIMEOUT_SECONDS` | `30` | Per-attempt timeout for LLM HTTP calls (assistant + legacy `/ai/*`) |
+| `AI_MAX_RETRIES` | `3` | Bounded attempts for transient timeouts/429/5xx |
+| `AI_RETRY_BASE_SECONDS` / `AI_RETRY_MAX_SECONDS` | `1` / `4` | Exponential backoff base/cap with equal jitter (legacy routes cap at 8) |
+| `AI_ALLOW_MOCK` | `true` (dev only) | Legacy `/ai/*` mock output. Production startup fails unless explicitly `false`; both compose files set `false` |
+| `AI_USER_DAILY_QUOTA` | `200` | Daily per-user AI request quota (UTC day, Redis-backed when available, `0` disables; alias `AI_USER_QUOTA`); exceeded returns `429` with `Retry-After` |
+| `AI_PROJECT_DAILY_QUOTA` | `1000` | Daily per-project AI request quota (`0` disables; alias `AI_PROJECT_QUOTA`) |
+| `AI_MAX_RESPONSE_TOKENS` | `2000` | Cap on per-call legacy `/ai/*` `max_tokens` |
+| `AI_MAX_TOOL_RESULT_CHARS` | `4000` | Cap on tool-result text sent back to the assistant model |
+| `AI_MAX_RECORD_SNIPPET_CHARS` | `700` | Cap on each retrieved record snippet included in assistant context |
+| `AI_MAX_CONTEXT_VALUE_CHARS` | `400` | Cap on legacy context values; secret/env-like keys are omitted |
+| `AI_MAX_TOKENS_PER_REQUEST` | `8000` | Total assistant token budget; once exceeded, further tool rounds are skipped |
+| `AI_MAX_TOOL_ROUNDS` | `3` | Maximum assistant tool-call rounds per request |
 
-The remaining `AI_*` knobs (RAG, memory, tool rounds, timeouts, fuzzy threshold) are listed in `CLAUDE.md`.
+Each AI request writes a metadata-only `ai_request` row to the durable
+`audit_logs` table (user/project/endpoint/model/tokens/duration/fallback/status;
+no prompt or response content).
+
+The remaining `AI_*` knobs (RAG, memory, tool rounds, fuzzy threshold) are listed in `CLAUDE.md`.
+
+### Health and observability
+
+- `GET /health/live` — dependency-free liveness probe.
+- `GET /health/ready` — checks the database; returns `503` when not ready.
+- `GET /health` — legacy summary (kept for compatibility).
+- `GET /metrics` — Prometheus text; requires `METRICS_TOKEN` bearer or an admin JWT.
+- Responses include a sanitized/generated `X-Request-ID`; paths (excluding health probes) are logged with method, status, duration, and request id.
 
 ## Frontend environment variables
 
@@ -186,3 +273,31 @@ CI=true npm test -- --watchAll=false
 docker compose -f docker-compose.yml config --quiet
 docker compose -f deploy/docker-compose.yml config --quiet
 ```
+
+## QA suite profile and Cordis plugin (v0.6)
+
+```powershell
+# project profile (JSON-compatible YAML; PyYAML optional)
+python dsh-plugins/qa-engineering-suite/scripts/qa_gate.py --root . --init
+python dsh-plugins/qa-engineering-suite/scripts/qa_gate.py --root . --doctor
+python dsh-plugins/qa-engineering-suite/scripts/qa_gate.py --root . --profile quick --run
+
+# install the real DSH Cordis plugin locally (package lives in a repo subdirectory)
+dsh plugin --profile web add file:C:/path/to/structure_project/dsh-plugins/dsh-qa-engineering-suite
+
+# v0.7: task/Team Relay verification (dry-run first; write scope enforced after checks)
+python dsh-plugins/qa-engineering-suite/scripts/qa_task_verify.py --root . --task T-002
+python dsh-plugins/qa-engineering-suite/scripts/qa_task_verify.py --root . --task T-002 --run \
+  --report-file .teamrelay/reports/T-002-candidate.json --json
+
+# v0.7: self-contained evidence for Cordis qa_evidence_read / render_report parity
+python dsh-plugins/qa-engineering-suite/scripts/assemble_evidence.py --root .
+python dsh-plugins/qa-engineering-suite/scripts/render_report.py --root .
+# merged output: artifacts/qa/merged-evidence.json
+```
+
+`qa_gate` no longer inherits the full operator environment: only a cross-platform allowlist,
+`runtime.env.passThrough`, `runtime.env.set` and check-level `env` values reach checks. E2E
+variables (`E2E_EMAIL`, `E2E_PASSWORD`, `E2E_VISITOR_EMAIL`, `E2E_VISITOR_PASSWORD`,
+`E2E_BASE_URL`) are in the default pass-through list. Evidence reports are
+`qa-evidence-v1` and required dimensions are enforced by `render_report.py`.

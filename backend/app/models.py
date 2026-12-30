@@ -412,6 +412,7 @@ class StructureMasterJointList(MasterJointList):
         Index(create_unique_index_name(__tablename__, 'ndt_sync_status'), 'ndt_sync_status'),
         Index('idx_master_joint_category', 'inspection_category'),
         Index('idx_structure_master_joint_project_draw', 'project_id', 'draw_no'),
+        Index('idx_structure_master_joint_project_id_id', 'project_id', 'id'),
     )
 
 
@@ -434,6 +435,7 @@ class StructureMaterialRegister(MaterialRegister):
         ),
         Index(create_unique_index_name(__tablename__, 'block_no'), 'block_no'),
         Index(create_unique_index_name(__tablename__, 'structure_category'), 'structure_category'),
+        Index('idx_structure_material_project_id_id', 'project_id', 'id'),
     )
 
 
@@ -461,6 +463,7 @@ class StructureFitUpInspection(FitUpInspection):
         Index(create_unique_index_name(__tablename__, 'master_joint'), 'master_joint_id'),
         Index(create_unique_index_name(__tablename__, 'block_no'), 'block_no'),
         Index(create_unique_index_name(__tablename__, 'draw_no', 'page_no'), 'draw_no', 'page_no'),
+        Index('idx_structure_fitup_project_id_id', 'project_id', 'id'),
     )
 
 
@@ -491,6 +494,7 @@ class StructureFinalInspection(FinalInspection):
         Index('idx_final_date', 'final_date'),
         Index('idx_structure_final_project_date', 'project_id', 'final_date'),
         Index('idx_structure_final_result', 'final_result'),
+        Index('idx_structure_final_project_id_id', 'project_id', 'id'),
     )
 
 
@@ -520,6 +524,7 @@ class StructureNDTRequest(NDTRequest):
         Index(create_unique_index_name(__tablename__, 'draw_no', 'page_no', 'joint_no'), 
               'draw_no', 'page_no', 'joint_no'),
         Index(create_unique_index_name(__tablename__, 'block_no'), 'block_no'),
+        Index('idx_structure_ndt_request_project_id_id', 'project_id', 'id'),
     )
 
 
@@ -549,6 +554,7 @@ class StructureNDTStatusRecord(NDTStatusRecord):
         Index(create_unique_index_name(__tablename__, 'ndt_type'), 'ndt_type'),
         Index(create_unique_index_name(__tablename__, 'draw_no', 'page_no'), 'draw_no', 'page_no'),
         Index('idx_structure_ndt_status_project_method', 'project_id', 'ndt_type'),
+        Index('idx_structure_ndt_status_project_id_id', 'project_id', 'id'),
     )
 
 
@@ -574,6 +580,7 @@ class WPSRegister(Base, TimestampMixin, ProjectRelationMixin):
         ),
         Index(create_unique_index_name(__tablename__, 'wps_no'), 'wps_no'),
         Index(create_unique_index_name(__tablename__, 'status'), 'status'),
+        Index('idx_wps_register_project_id_id', 'project_id', 'id'),
     )
 
 
@@ -600,6 +607,7 @@ class WelderRegister(Base, TimestampMixin, ProjectRelationMixin):
         Index(create_unique_index_name(__tablename__, 'welder_no'), 'welder_no'),
         Index(create_unique_index_name(__tablename__, 'status'), 'status'),
         Index(create_unique_index_name(__tablename__, 'validity'), 'validity'),
+        Index('idx_welder_register_project_id_id', 'project_id', 'id'),
     )
 
 
@@ -645,6 +653,7 @@ class NDTTest(Base, TimestampMixin, ProjectRelationMixin):
         Index(create_unique_index_name(__tablename__, 'method'), 'method'),
         Index(create_unique_index_name(__tablename__, 'test_date'), 'test_date'),
         Index(create_unique_index_name(__tablename__, 'result'), 'result'),
+        Index('idx_ndt_tests_project_id_id', 'project_id', 'id'),
     )
 
 
@@ -696,6 +705,66 @@ class AIMessage(Base, TimestampMixin):
 
     __table_args__ = (
         Index("idx_ai_messages_conversation_created", "conversation_id", "created_at"),
+    )
+
+
+class IdempotencyRecord(Base, TimestampMixin):
+    """Durable replay record for retryable write endpoints.
+
+    Uniqueness is scoped to (user, method, path, Idempotency-Key); completed
+    responses are replayed while the reservation row is in-flight
+    (status_code=0) or belongs to a different request payload.
+    """
+    __tablename__ = "idempotency_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    idempotency_key = Column(String(128), nullable=False)
+    method = Column(String(10), nullable=False)
+    path = Column(String(255), nullable=False)
+    request_hash = Column(String(64), nullable=False)
+    status_code = Column(Integer, nullable=False, default=0)
+    response_body = Column(Text, nullable=False, default="")
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "method", "path", "idempotency_key",
+            name="uq_idempotency_user_route_key",
+        ),
+        Index("ix_idempotency_records_expires_at", "expires_at"),
+    )
+
+
+class AuditLog(Base):
+    """Durable, tamper-evident audit trail (SEC-006).
+
+    ``details`` contains sanitized before/after snapshots; ``prev_hash`` and
+    ``entry_hash`` form a SHA-256 chain over the previous entry hash plus the
+    canonical audit fields, so any edit to an earlier row invalidates every
+    subsequent hash.
+    """
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    timestamp = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    actor = Column(String(255), nullable=True, index=True)
+    action = Column(String(64), nullable=False, index=True)
+    entity = Column(String(64), nullable=False, index=True)
+    record_id = Column(Integer, nullable=True)
+    project_id = Column(
+        Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    details = Column(JSON, nullable=True)
+    prev_hash = Column(String(64), nullable=True)
+    entry_hash = Column(String(64), nullable=False, index=True)
+
+    __table_args__ = (
+        Index("ix_audit_logs_entity_id", "entity", "id"),
     )
 
 

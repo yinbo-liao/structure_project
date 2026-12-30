@@ -106,6 +106,24 @@ def test_entity_filter_limits_results(make_project, db_session):
     assert any(item["record_id"] == final.id for item in results)
 
 
+def test_cross_project_identical_identifiers_stay_project_scoped(make_project, db_session):
+    project_a = make_project()
+    project_b = make_project()
+    _seed_project(db_session, project_a["id"], "J-SHARED", welder_no="W-100", wps_no="WPS-100")
+    _seed_project(db_session, project_b["id"], "J-SHARED", welder_no="W-200", wps_no="WPS-200")
+
+    a_ids = {doc["citation_id"] for doc in get_project_documents(db_session, project_a["id"])}
+    b_ids = {doc["citation_id"] for doc in get_project_documents(db_session, project_b["id"])}
+    assert a_ids.isdisjoint(b_ids)
+
+    results_a = RagService(db_session).search(project_a["id"], "J-SHARED", top_k=20)
+    results_b = RagService(db_session).search(project_b["id"], "J-SHARED", top_k=20)
+    returned_a = {item["citation_id"] for item in results_a}
+    returned_b = {item["citation_id"] for item in results_b}
+    assert returned_a and returned_a <= a_ids and returned_a.isdisjoint(b_ids)
+    assert returned_b and returned_b <= b_ids and returned_b.isdisjoint(a_ids)
+
+
 def test_cross_project_records_never_enter_results(make_project, db_session):
     project_a = make_project()
     project_b = make_project()

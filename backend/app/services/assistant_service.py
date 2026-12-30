@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.models import User as UserModel
 from app.services.ai_context import AI_MAX_MESSAGE_CHARS, sanitize_text
 from app.services.ai_memory_service import AIMemoryService
+from app.services.ai_quota import record_ai_request_audit
 from app.services.assistant_graph import build_assistant_graph
 from app.services.llm_client import LLMClient, LLMError
 
@@ -62,6 +63,23 @@ class AssistantService:
         self.llm = llm or LLMClient()
 
     def chat(self, message: str, conversation_id: Optional[int] = None) -> Dict:
+        started = time.perf_counter()
+        endpoint = "/api/v1/ai/assistant/chat"
+
+        def _audit(status: str, response: Optional[Dict] = None) -> None:
+            metrics = (response or {}).get("metrics") or {}
+            record_ai_request_audit(
+                None,
+                user=self.user,
+                project_id=self.project_id,
+                endpoint=endpoint,
+                model=metrics.get("model") or os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
+                tokens=int(metrics.get("tokens") or 0),
+                duration_ms=(time.perf_counter() - started) * 1000,
+                fallback=bool(metrics.get("fallback")),
+                status=status,
+            )
+
         query = sanitize_text(message, AI_MAX_MESSAGE_CHARS)
         if not query:
             raise HTTPException(status_code=422, detail="Message must not be empty")
@@ -108,14 +126,18 @@ class AssistantService:
         try:
             final_state = graph.invoke(state, config={"recursion_limit": 25})
         except LLMError:
+            _audit("error:502")
             raise HTTPException(status_code=502, detail="AI service temporarily unavailable")
-        except HTTPException:
+        except HTTPException as exc:
+            _audit(f"error:{exc.status_code}")
             raise
         except Exception:
+            _audit("error:500")
             raise HTTPException(status_code=500, detail="Assistant failed to answer")
 
         response = final_state.get("response") or {}
         if not response:
+            _audit("error:500")
             raise HTTPException(status_code=500, detail="Assistant failed to answer")
 
         memory.add_message(conversation, "user", query)
@@ -134,4 +156,5 @@ class AssistantService:
             # Summary maintenance is best effort and must never fail the answer.
             self.db.rollback()
 
+        _audit("ok", response)
         return response

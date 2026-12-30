@@ -1,9 +1,8 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import Login from './Login';
-import { useAuth } from '../../contexts/AuthContext';
 
 expect.extend(toHaveNoViolations);
 
@@ -15,6 +14,7 @@ jest.mock('react-router-dom', () => ({
   useNavigate: () => jest.fn(),
 }), { virtual: true });
 
+import { useAuth } from '../../contexts/AuthContext';
 
 describe('Login accessibility', () => {
   test('has no accessibility violations', async () => {
@@ -38,9 +38,9 @@ describe('Login lockout messages', () => {
     fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'wrong' } });
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
-    expect(
-      await screen.findByText(/2 attempt\(s\) left before the account is suspended/)
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByText(/2 attempt\(s\) left before the account is suspended/)).toBeInTheDocument()
+    );
   });
 
   test('shows the suspension message while the account is locked', async () => {
@@ -55,8 +55,8 @@ describe('Login lockout messages', () => {
     fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'correct-password' } });
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
-    expect(
-      await screen.findByText(/Account suspended after 3 failed login attempts/)
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByText(/Account suspended after 3 failed login attempts/)).toBeInTheDocument()
+    );
   });
 });

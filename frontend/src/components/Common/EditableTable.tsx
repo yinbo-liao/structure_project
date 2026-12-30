@@ -44,6 +44,15 @@ export interface Column {
   renderCell?: (row: any, isEditing: boolean, handleChange: (field: string, value: any) => void) => React.ReactNode;
 }
 
+export interface ServerTablePagination {
+  page: number;
+  rowsPerPage: number;
+  hasNext: boolean;
+  onPageChange: (page: number) => void;
+  onRowsPerPageChange?: (rowsPerPage: number) => void;
+  rowsPerPageOptions?: number[];
+}
+
 interface EditableTableProps {
   data: any[];
   columns: Column[];
@@ -57,6 +66,8 @@ interface EditableTableProps {
   maxHeight?: number;
   selectedIds?: number[];
   onSelectionChange?: (ids: number[]) => void;
+  /** When provided, `data` is already the current server page (no client slicing). */
+  serverPagination?: ServerTablePagination;
 }
 
 const EditableTable: React.FC<EditableTableProps> = ({
@@ -71,7 +82,8 @@ const EditableTable: React.FC<EditableTableProps> = ({
   showActions = true,
   maxHeight = 600,
   selectedIds: controlledSelectedIds,
-  onSelectionChange
+  onSelectionChange,
+  serverPagination
 }) => {
   const { canEdit, canDelete } = useAuth();
   const [editingIds, setEditingIds] = useState<number[]>([]);
@@ -103,7 +115,11 @@ const EditableTable: React.FC<EditableTableProps> = ({
     }
   }, [data, selectedIds, updateSelectedIds]);
 
-  const paginatedData = data.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage);
+  const effectivePage = serverPagination ? serverPagination.page : page;
+  const effectiveRowsPerPage = serverPagination ? serverPagination.rowsPerPage : rowsPerPage;
+  const paginatedData = serverPagination
+    ? data
+    : data.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage);
   const allSelected = selectable && paginatedData.length > 0 && paginatedData.every(row => selectedIds.includes(row.id));
   const someSelected = selectable && paginatedData.some(row => selectedIds.includes(row.id));
 
@@ -567,12 +583,30 @@ const EditableTable: React.FC<EditableTableProps> = ({
       </TableContainer>
       <TablePagination
         component="div"
-        count={data.length}
-        page={page}
-        onPageChange={(_, newPage) => setPage(newPage)}
-        rowsPerPage={rowsPerPage}
-        onRowsPerPageChange={() => {}}
-        rowsPerPageOptions={[50]}
+        count={
+          serverPagination
+            ? (effectivePage + (serverPagination.hasNext ? 2 : 1)) * effectiveRowsPerPage
+            : data.length
+        }
+        page={effectivePage}
+        onPageChange={(_, newPage) => {
+          if (serverPagination) serverPagination.onPageChange(newPage);
+          else setPage(newPage);
+        }}
+        rowsPerPage={effectiveRowsPerPage}
+        onRowsPerPageChange={(event) => {
+          if (serverPagination?.onRowsPerPageChange) {
+            serverPagination.onRowsPerPageChange(Number(event.target.value));
+          }
+        }}
+        rowsPerPageOptions={
+          serverPagination?.rowsPerPageOptions ?? [50]
+        }
+        labelDisplayedRows={({ from, to }) =>
+          serverPagination
+            ? `${effectivePage * effectiveRowsPerPage + (data.length ? 1 : 0)}–${effectivePage * effectiveRowsPerPage + data.length}${serverPagination.hasNext ? '+' : ''}`
+            : `${from}–${to} of ${data.length}`
+        }
       />
 
       {/* Success/Error Messages */}

@@ -1,0 +1,469 @@
+{
+  "version": 1,
+  "adapter": "fastapi-react",
+  "project": "structure_project",
+  "runtime": {
+    "pythonCandidates": [
+      "backend/venv/Scripts/python.exe",
+      "backend/venv/bin/python",
+      ".venv/Scripts/python.exe",
+      ".venv/bin/python",
+      "venv/Scripts/python.exe",
+      "venv/bin/python",
+      "python3",
+      "python"
+    ],
+    "env": {
+      "passThrough": [
+        "E2E_EMAIL",
+        "E2E_PASSWORD",
+        "E2E_VISITOR_EMAIL",
+        "E2E_VISITOR_PASSWORD",
+        "E2E_BASE_URL"
+      ],
+      "set": {}
+    }
+  },
+  "checks": {
+    "stack-check": {
+      "title": "Stack detector (read-only)",
+      "dimension": "Functional",
+      "command": [
+        "{suite_python}",
+        "{scripts}/check_stack.py",
+        "--root",
+        "{root}",
+        "--json"
+      ],
+      "cwd": ".",
+      "required": false,
+      "env": {},
+      "timeoutSeconds": 60
+    },
+    "secret-scan": {
+      "title": "Secret scan (redacted)",
+      "dimension": "Security",
+      "command": [
+        "{suite_python}",
+        "{scripts}/scan_secrets.py",
+        "--root",
+        "{root}",
+        "--json"
+      ],
+      "cwd": ".",
+      "required": true,
+      "env": {},
+      "timeoutSeconds": 120
+    },
+    "backend-syntax": {
+      "title": "Backend syntax compile",
+      "dimension": "Functional",
+      "command": [
+        "{python}",
+        "-c",
+        "import pathlib; [compile(p.read_text(encoding='utf-8'), str(p), 'exec') for p in list(pathlib.Path('app').rglob('*.py'))]; print('py_compile ok')"
+      ],
+      "cwd": "backend",
+      "required": true,
+      "env": {
+        "DB_TYPE": "sqlite",
+        "ENVIRONMENT": "development",
+        "SECRET_KEY": "qa-test-secret-key",
+        "DEFAULT_ADMIN_PASSWORD": "admin123",
+        "ALLOWED_HOSTS": "testserver,localhost,127.0.0.1"
+      }
+    },
+    "backend-pytest": {
+      "title": "Backend pytest (quick)",
+      "dimension": "Functional",
+      "command": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests",
+        "-q"
+      ],
+      "cwd": "backend",
+      "required": true,
+      "env": {
+        "DB_TYPE": "sqlite",
+        "ENVIRONMENT": "development",
+        "SECRET_KEY": "qa-test-secret-key",
+        "DEFAULT_ADMIN_PASSWORD": "admin123",
+        "ALLOWED_HOSTS": "testserver,localhost,127.0.0.1"
+      }
+    },
+    "backend-coverage": {
+      "title": "Backend pytest + coverage floor 55%",
+      "dimension": "Functional",
+      "command": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests",
+        "-q",
+        "--cov=app",
+        "--cov-report=term-missing",
+        "--cov-fail-under=55"
+      ],
+      "cwd": "backend",
+      "required": true,
+      "env": {
+        "DB_TYPE": "sqlite",
+        "ENVIRONMENT": "development",
+        "SECRET_KEY": "qa-test-secret-key",
+        "DEFAULT_ADMIN_PASSWORD": "admin123",
+        "ALLOWED_HOSTS": "testserver,localhost,127.0.0.1"
+      }
+    },
+    "alembic-offline-sql": {
+      "title": "Alembic offline SQL render (read-only)",
+      "dimension": "Reliability",
+      "command": [
+        "{python}",
+        "-m",
+        "alembic",
+        "upgrade",
+        "head",
+        "--sql"
+      ],
+      "cwd": "backend",
+      "required": true,
+      "env": {
+        "DB_TYPE": "sqlite",
+        "ENVIRONMENT": "development",
+        "SECRET_KEY": "qa-test-secret-key",
+        "DEFAULT_ADMIN_PASSWORD": "admin123",
+        "ALLOWED_HOSTS": "testserver,localhost,127.0.0.1"
+      },
+      "when": {
+        "pathExists": "backend/alembic.ini"
+      }
+    },
+    "backend-ai-eval": {
+      "title": "Offline AI/RAG golden eval (fake mode)",
+      "dimension": "RAG Memory",
+      "command": [
+        "{python}",
+        "scripts/ai_eval.py",
+        "--mode",
+        "fake"
+      ],
+      "cwd": "backend",
+      "required": true,
+      "env": {
+        "DB_TYPE": "sqlite",
+        "ENVIRONMENT": "development",
+        "SECRET_KEY": "qa-test-secret-key",
+        "DEFAULT_ADMIN_PASSWORD": "admin123",
+        "ALLOWED_HOSTS": "testserver,localhost,127.0.0.1"
+      },
+      "when": {
+        "pathExists": "backend/scripts/ai_eval.py"
+      }
+    },
+    "rag-readiness": {
+      "title": "RAG/memory evaluation readiness report",
+      "dimension": "RAG Memory",
+      "command": [
+        "{suite_python}",
+        "{scripts}/rag_eval_readiness.py",
+        "--root",
+        "{root}",
+        "--json"
+      ],
+      "cwd": ".",
+      "required": false,
+      "env": {},
+      "when": {
+        "pathExists": "backend/app"
+      }
+    },
+    "backend-rag-tests": {
+      "title": "RAG / memory / eval backend tests",
+      "dimension": "RAG Memory",
+      "command": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests/test_rag_service.py",
+        "tests/test_ai_memory.py",
+        "tests/test_ai_eval.py",
+        "tests/test_ai_legacy_guards.py",
+        "-q"
+      ],
+      "cwd": "backend",
+      "required": true,
+      "env": {
+        "DB_TYPE": "sqlite",
+        "ENVIRONMENT": "development",
+        "SECRET_KEY": "qa-test-secret-key",
+        "DEFAULT_ADMIN_PASSWORD": "admin123",
+        "ALLOWED_HOSTS": "testserver,localhost,127.0.0.1"
+      }
+    },
+    "backend-security-tests": {
+      "title": "Backend security/authz tests",
+      "dimension": "Security",
+      "command": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests/test_authorization.py",
+        "tests/test_health_and_auth.py",
+        "tests/test_rate_limit.py",
+        "tests/test_login_lockout.py",
+        "tests/test_token_lifecycle.py",
+        "tests/test_security_startup.py",
+        "-q"
+      ],
+      "cwd": "backend",
+      "required": true,
+      "env": {
+        "DB_TYPE": "sqlite",
+        "ENVIRONMENT": "development",
+        "SECRET_KEY": "qa-test-secret-key",
+        "DEFAULT_ADMIN_PASSWORD": "admin123",
+        "ALLOWED_HOSTS": "testserver,localhost,127.0.0.1"
+      }
+    },
+    "pip-audit": {
+      "title": "Python dependency audit (network)",
+      "dimension": "Security",
+      "command": [
+        "{python}",
+        "-m",
+        "pip_audit",
+        "-r",
+        "requirements.txt",
+        "--strict",
+        "--desc",
+        "on"
+      ],
+      "cwd": "backend",
+      "required": false,
+      "env": {},
+      "allowNetwork": true,
+      "requiresFlag": "network"
+    },
+    "frontend-typecheck": {
+      "title": "Frontend TypeScript check",
+      "dimension": "UX",
+      "command": [
+        "npx",
+        "tsc",
+        "--noEmit"
+      ],
+      "cwd": "frontend",
+      "required": true,
+      "env": {},
+      "when": {
+        "pathExists": "frontend/node_modules"
+      }
+    },
+    "frontend-build": {
+      "title": "Frontend production build",
+      "dimension": "UX",
+      "command": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "frontend",
+      "required": true,
+      "env": {},
+      "when": {
+        "pathExists": "frontend/node_modules"
+      }
+    },
+    "frontend-bundle-budget": {
+      "title": "Frontend bundle gzip budget",
+      "dimension": "UX",
+      "command": [
+        "node",
+        "scripts/check_bundle.js",
+        "--dir",
+        "build"
+      ],
+      "cwd": "frontend",
+      "required": false,
+      "env": {},
+      "when": {
+        "pathExistsAll": [
+          "frontend/node_modules",
+          "frontend/scripts/check_bundle.js"
+        ]
+      }
+    },
+    "frontend-unit": {
+      "title": "Frontend unit tests",
+      "dimension": "UX",
+      "command": [
+        "npm",
+        "test",
+        "--",
+        "--watchAll=false"
+      ],
+      "cwd": "frontend",
+      "required": false,
+      "env": {
+        "CI": "true"
+      },
+      "when": {
+        "pathExists": "frontend/node_modules",
+        "nodeMajorIn": [
+          18,
+          19,
+          20
+        ]
+      }
+    },
+    "frontend-e2e-list": {
+      "title": "Playwright test discovery",
+      "dimension": "UX",
+      "command": [
+        "npx",
+        "playwright",
+        "test",
+        "--list"
+      ],
+      "cwd": "frontend",
+      "required": false,
+      "env": {},
+      "requiresFlag": "e2e",
+      "when": {
+        "pathExists": "frontend/node_modules"
+      }
+    },
+    "frontend-e2e-login": {
+      "title": "Playwright login spec (needs local stack)",
+      "dimension": "UX",
+      "command": [
+        "npx",
+        "playwright",
+        "test",
+        "e2e/login.spec.ts"
+      ],
+      "cwd": "frontend",
+      "required": false,
+      "env": {},
+      "requiresFlag": "e2e",
+      "when": {
+        "pathExists": "frontend/node_modules"
+      }
+    },
+    "compose-config": {
+      "title": "Docker Compose config validation",
+      "dimension": "Reliability",
+      "command": [
+        "docker",
+        "compose",
+        "config",
+        "-q"
+      ],
+      "cwd": ".",
+      "required": false,
+      "env": {},
+      "when": {
+        "commandExists": "docker"
+      }
+    },
+    "npm-audit": {
+      "title": "npm production dependency audit (network)",
+      "dimension": "Security",
+      "command": [
+        "npm",
+        "audit",
+        "--omit=dev",
+        "--audit-level=high"
+      ],
+      "cwd": "frontend",
+      "required": false,
+      "env": {},
+      "allowNetwork": true,
+      "requiresFlag": "network",
+      "when": {
+        "pathExists": "frontend/node_modules"
+      }
+    }
+  },
+  "profiles": {
+    "quick": {
+      "checks": [
+        "stack-check",
+        "secret-scan",
+        "backend-syntax",
+        "backend-pytest",
+        "frontend-typecheck"
+      ],
+      "requiredDimensions": [
+        "Functional",
+        "Security",
+        "UX"
+      ]
+    },
+    "full": {
+      "checks": [
+        "stack-check",
+        "secret-scan",
+        "backend-syntax",
+        "backend-pytest",
+        "backend-coverage",
+        "alembic-offline-sql",
+        "backend-ai-eval",
+        "rag-readiness",
+        "frontend-typecheck",
+        "frontend-build",
+        "frontend-bundle-budget",
+        "frontend-unit",
+        "compose-config"
+      ],
+      "requiredDimensions": [
+        "Functional",
+        "Security",
+        "Reliability",
+        "UX",
+        "RAG Memory",
+        "Performance"
+      ]
+    },
+    "security": {
+      "checks": [
+        "stack-check",
+        "secret-scan",
+        "backend-security-tests",
+        "pip-audit",
+        "frontend-typecheck",
+        "frontend-build"
+      ],
+      "requiredDimensions": [
+        "Security"
+      ]
+    },
+    "e2e": {
+      "checks": [
+        "stack-check",
+        "secret-scan",
+        "backend-pytest",
+        "frontend-typecheck",
+        "frontend-e2e-list",
+        "frontend-e2e-login"
+      ],
+      "requiredDimensions": [
+        "UX"
+      ]
+    },
+    "rag": {
+      "checks": [
+        "stack-check",
+        "secret-scan",
+        "backend-rag-tests",
+        "backend-ai-eval",
+        "rag-readiness"
+      ],
+      "requiredDimensions": [
+        "RAG Memory"
+      ]
+    }
+  }
+}

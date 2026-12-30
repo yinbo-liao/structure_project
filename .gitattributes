@@ -1,0 +1,20 @@
+* text=auto
+# QA suite skill/plugin bundles are packaged into deterministic zips with hashes;
+# keep LF so Windows and Unix checkouts produce identical bytes.
+dsh-plugins/qa-engineering-suite/** text eol=lf
+.dsh/skills/qa-engineering-suite/** text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/skill/** text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/templates/** text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/README.md text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/LICENSE text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/schemas/** text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/docs/** text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/src/** text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/lib/** text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/tests/** text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/checksums.json text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/package.json text eol=lf
+dsh-plugins/dsh-qa-engineering-suite/cordis.patch.yml text eol=lf
+qa-engineering-suite.zip binary
+qa-engineering-suite.zip.sha256 text eol=lf
+.qa-suite.yml text eol=lf

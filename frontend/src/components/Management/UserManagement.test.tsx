@@ -3,7 +3,6 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import UserManagement from './UserManagement';
 import ApiService from '../../services/api';
-import { useAuth } from '../../contexts/AuthContext';
 
 jest.mock('../../services/api', () => ({
   __esModule: true,
@@ -21,6 +20,7 @@ jest.mock('../../contexts/AuthContext', () => ({
   useAuth: jest.fn(),
 }));
 
+import { useAuth } from '../../contexts/AuthContext';
 
 const lockedUser = {
   id: 2,
